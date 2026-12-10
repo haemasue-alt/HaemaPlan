@@ -60,8 +60,13 @@ build.cmd 1.0.7    버전 번호를 넣은 빌드
 소스는 `HaemaPlan.cs` 한 파일입니다. 화면을 띄우지 않고 그림과 점검 결과만 남길 수도 있습니다.
 
 ```
-HaemaPlan.exe --plan docs\plan.example.json --snapshot out\main.png --selftest
+mkdir out
+copy docs\plan.example.json out\plan.json
+HaemaPlan.exe --plan out\plan.json --snapshot out\main.png --selftest
 ```
+
+메뉴·대화상자·저장·캐릭터 동작을 점검해 `out\selftest.txt`에 적습니다. 점검하면서 설정 파일을 고쳐 쓰므로 복사본으로 돌립니다.
+`--selftest` 대신 `--update-now`를 쓰면 최신 릴리스를 바로 받아 exe를 바꿔 보고 결과를 `out\update.txt`에 적습니다.
 
 ## 업데이트가 되는 방식
 

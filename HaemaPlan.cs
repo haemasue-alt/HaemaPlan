@@ -4002,6 +4002,19 @@ namespace HaemaPlan
             return new Thickness(8);
         }
 
+        // --update-now: fetch the latest release and swap it in right away, and say what happened
+        static void FetchUpdate(StringBuilder sb)
+        {
+            try
+            {
+                Updater.Info info = Updater.Check();
+                sb.AppendLine("latest=" + (info == null ? "unreadable" : Updater.Text(info.Version) + " " + info.Tag + " " + info.Notes));
+                if (info != null && info.Version > Updater.Current) { Updater.Apply(info); sb.AppendLine("applied=yes"); }
+                else sb.AppendLine("applied=no");
+            }
+            catch (Exception ex) { sb.AppendLine("update-error=" + ex.Message); }
+        }
+
         // --probe: report the real on-screen geometry, then quit (used to check maximize)
         void Probe()
         {
@@ -4031,17 +4044,7 @@ namespace HaemaPlan
                 sb.AppendLine("covered=" + cov + (cov ? " by " + Native.CoveredBy : "") + " walked=" + Native.Walked + " check=" + (csw.Elapsed.TotalMilliseconds / 20).ToString("0.000", CultureInfo.InvariantCulture)
                     + "ms animating=" + Animating + " tier=" + (RenderCapability.Tier >> 16));
                 sb.AppendLine("version=" + Updater.Text(Updater.Current));
-                if (App.UpdateNow)
-                {
-                    try
-                    {
-                        Updater.Info info = Updater.Check();
-                        sb.AppendLine("latest=" + (info == null ? "unreadable" : Updater.Text(info.Version) + " " + info.Tag + " " + info.Notes));
-                        if (info != null && info.Version > Updater.Current) { Updater.Apply(info); sb.AppendLine("applied=yes"); }
-                        else sb.AppendLine("applied=no");
-                    }
-                    catch (Exception ex) { sb.AppendLine("update-error=" + ex.Message); }
-                }
+                if (App.UpdateNow) FetchUpdate(sb);
                 File.WriteAllText(App.ProbePath, sb.ToString(), Encoding.UTF8);
             }
             catch (Exception ex) { try { File.WriteAllText(App.ProbePath, "FAIL " + ex, Encoding.UTF8); } catch { } }
@@ -4241,6 +4244,14 @@ namespace HaemaPlan
                     UpdateLayout();
                 }
                 if (App.SelfTest) RunSelfTest();
+                if (App.UpdateNow)
+                {
+                    // checks the updater without showing a window: update.txt beside the picture says what happened
+                    var sb = new StringBuilder();
+                    sb.AppendLine("version=" + Updater.Text(Updater.Current));
+                    FetchUpdate(sb);
+                    File.WriteAllText(IOPath.Combine(IOPath.GetDirectoryName(snapshotPath), "update.txt"), sb.ToString(), Encoding.UTF8);
+                }
             }
             finally { Close(); }
         }
