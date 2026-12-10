@@ -3973,6 +3973,7 @@ namespace HaemaPlan
         List<HallView> hallViews = new List<HallView>();
         string snapshotPath, loadError;
         bool firstRun, calmStart = App.Quiet;
+        WindowState shown = WindowState.Normal;     // maximized or not, remembered while the window is minimized
         DispatcherTimer statusTimer;
         bool peeking;
         IntPtr hwnd;
@@ -4075,7 +4076,12 @@ namespace HaemaPlan
                     pt.Start();
                 }
             };
-            StateChanged += delegate { SyncWindowState(); Dispatcher.BeginInvoke(new Action(SyncWindowState), DispatcherPriority.Loaded); };
+            StateChanged += delegate
+            {
+                if (WindowState != WindowState.Minimized) shown = WindowState;
+                SyncWindowState();
+                Dispatcher.BeginInvoke(new Action(SyncWindowState), DispatcherPriority.Loaded);
+            };
             SizeChanged += delegate { if (WindowState == WindowState.Maximized) SyncWindowState(); };
             LocationChanged += delegate { if (WindowState == WindowState.Maximized) SyncWindowState(); };
             PreviewKeyDown += OnKey;
@@ -4086,7 +4092,7 @@ namespace HaemaPlan
                 {
                     Rect b = WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
                     if (!b.IsEmpty && !double.IsNaN(b.Left) && !double.IsNaN(b.Top)) { Plan.Left = b.Left; Plan.Top = b.Top; Plan.Width = b.Width; Plan.Height = b.Height; }
-                    Plan.Maximized = WindowState == WindowState.Maximized;
+                    Plan.Maximized = (WindowState == WindowState.Minimized ? shown : WindowState) == WindowState.Maximized;
                 }
                 Save();
                 if (tray != null && Plan.Background && !Quitting && IsVisible)
@@ -5978,7 +5984,7 @@ namespace HaemaPlan
 
         public void BringToFront()
         {
-            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            if (WindowState == WindowState.Minimized) WindowState = shown;      // back the way it was, maximized or not
             if (Plan.Hidden) { Plan.Hidden = false; Save(); }
             peeking = true;
             Show();
