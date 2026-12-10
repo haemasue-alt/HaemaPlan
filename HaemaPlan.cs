@@ -66,6 +66,7 @@ namespace HaemaPlan
         public double Opacity = 1.0;
         public bool Background = true, AutoStart;
         public string Lunch = "", LunchRoom = "";       // "11:30-12:00": everybody eats together then; the room is chosen when empty
+        public bool Coffee = true, Study = true;        // coffee together now and then (more often on Wednesdays and Thursdays); on Thursdays the lunch hour is a study group
         public List<Person> People = new List<Person>();
         public List<Todo> Todo = new List<Todo>();
         public bool TodoShown;
@@ -127,6 +128,8 @@ namespace HaemaPlan
             p.AutoStart = B(root, "autoStart", false);
             p.Lunch = S(root, "lunch", "").Trim();
             p.LunchRoom = S(root, "lunchRoom", "").Trim();
+            p.Coffee = B(root, "coffeeTime", true);
+            p.Study = B(root, "thursdayStudy", true);
             foreach (object po in A(root, "people"))
             {
                 var pd = po as IDictionary<string, object>;
@@ -232,6 +235,8 @@ namespace HaemaPlan
             sb.Append("  \"autoStart\": ").Append(p.AutoStart ? "true" : "false").Append(",\n");
             sb.Append("  \"lunch\": ").Append(Q(p.Lunch)).Append(",\n");
             sb.Append("  \"lunchRoom\": ").Append(Q(p.LunchRoom)).Append(",\n");
+            sb.Append("  \"coffeeTime\": ").Append(p.Coffee ? "true" : "false").Append(",\n");
+            sb.Append("  \"thursdayStudy\": ").Append(p.Study ? "true" : "false").Append(",\n");
             sb.Append("  \"people\": [");
             for (int i = 0; i < p.People.Count; i++)
             {
@@ -347,24 +352,24 @@ namespace HaemaPlan
             catch { return ""; }
         }
 
-        // the plan built in: a few empty rooms, the user's own folders in "내 방", and some company to show what the
-        // plan can do (made-up coworkers, a lunch hour, the checklist)
+        // the plan built in: four rooms (their names are only a suggestion: the first run asks what they should be
+        // called), the user's own folders in "내 방", and some company to show what the plan can do (made-up coworkers,
+        // a lunch hour, the checklist)
         public static Plan Generic()
         {
             var p = new Plan();
-            p.People.Add(new Person { Name = "김대리", Room = "팀 사무실", Glasses = true, Outfit = "vest", Break = "coffee" });
+            p.People.Add(new Person { Name = "김대리", Room = "프로젝트실", Glasses = true, Outfit = "vest", Break = "coffee" });
             p.People.Add(new Person { Name = "이주임", Room = "공유 라운지", Hair = "long", Outfit = "padding", Color = "흰색", Item = "lunchbag", Habit = "wander", Break = "none" });
             p.People.Add(new Person { Name = "박사원", Room = "자료실", Hair = "bob", Break = "cat,coffee", BreakFor = 3 });
             p.People.Add(new Person { Name = "최과장", Room = "프로젝트실", Hair = "perm", Outfit = "vest", Color = "카키", Break = "walk" });
             p.Lunch = "12:00-13:00";
             p.TodoShown = true;
-            var r0 = new Row { Height = 1.15 };
-            r0.Rooms.Add(new Room { Name = "프로젝트실", Color = "peach", Decor = "table", Width = 1.5 });
-            r0.Rooms.Add(new Room { Name = "팀 사무실", Color = "sky", Decor = "desk", Width = 1.2 });
+            var r0 = new Row { Height = 1.1 };
+            r0.Rooms.Add(new Room { Name = "프로젝트실", Color = "peach", Decor = "table", Width = 1.3 });
+            r0.Rooms.Add(new Room { Name = "자료실", Color = "mint", Decor = "shelf", Width = 1.0 });
             var r1 = new Row { Height = 1.0 };
-            r1.Rooms.Add(new Room { Name = "자료실", Color = "mint", Decor = "shelf", Width = 1.2 });
             r1.Rooms.Add(new Room { Name = "공유 라운지", Color = "lavender", Decor = "sofa", Width = 1.0 });
-            var mine = new Room { Name = "내 방", Color = "rose", Decor = "bed", Width = 1.0 };
+            var mine = new Room { Name = "내 방", Color = "rose", Decor = "bed", Width = 1.3 };
             AddKnown(mine, "바탕화면", Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
             AddKnown(mine, "문서", Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
             AddKnown(mine, "다운로드", IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"));
@@ -1853,7 +1858,8 @@ namespace HaemaPlan
             Under = Ui.B(Ui.C(0x45464C)), Shadow = Ui.B(Color.FromArgb(34, 60, 40, 20)), Chair = Ui.B(Ui.C(0xCFC6BA)), TagBack = Ui.B(Color.FromArgb(228, 255, 255, 255)),
             Ember = Ui.B(Ui.C(0xF0703A)), Bag = Ui.B(Ui.C(0xF6D36B)), BagLid = Ui.B(Ui.C(0xFBE7A3)), Coffee = Ui.B(Ui.C(0x7A5236));
         static readonly Pen ChairEdge = Ui.P(Ui.C(0xA99F92), 0.8), Glass = Ui.P(Ui.C(0x1E1B1A), 1.5), GlassThin = Ui.P(Ui.C(0x1E1B1A), 0.8), Part = Ui.P(Ui.C(0x5E524C), 0.8),
-            TagEdge = Ui.P(Ui.Line, 1), Cig = Ui.P(Colors.White, 1.5), Stick = Ui.P(Ui.C(0x8A6A4A), 0.8), BagEdge = Ui.P(Ui.C(0xC79A2C), 0.9), Strap = Ui.P(Ui.C(0xC79A2C), 1.3), CupEdge = Ui.P(Ui.C(0xA99F92), 0.7);
+            TagEdge = Ui.P(Ui.Line, 1), Cig = Ui.P(Colors.White, 1.5), Stick = Ui.P(Ui.C(0x8A6A4A), 0.8), BagEdge = Ui.P(Ui.C(0xC79A2C), 0.9), Strap = Ui.P(Ui.C(0xC79A2C), 1.3), CupEdge = Ui.P(Ui.C(0xA99F92), 0.7),
+            PenBody = Ui.P(Ui.C(0x2F3B5C), 1.4);
 
         public static readonly string[] ColorNames = { "흰색", "검정", "남색", "회색", "베이지", "카키", "빨강", "분홍", "하늘", "갈색" };
         static readonly uint[] ColorValues = { 0xFAFAF6, 0x2B2B2E, 0x2F3B5C, 0x8E9096, 0xD9C7A6, 0x6F7550, 0xC8463C, 0xF0B6C4, 0x9CC3E6, 0x7A5A44 };
@@ -1877,7 +1883,8 @@ namespace HaemaPlan
         }
         static Color Shade(Color c, double k) { return Color.FromRgb((byte)(c.R * k), (byte)(c.G * k), (byte)(c.B * k)); }
 
-        // pose: 0 walking, 1 sitting at the desk, 2 standing, 3 outside on a break, 4 stroking the cat, 5 at the desk with a coffee, 6 eating at the table
+        // pose: 0 walking, 1 sitting at the desk, 2 standing, 3 outside on a break, 4 stroking the cat, 5 at the desk with a coffee, 6 eating at the table,
+        //       7 at the table with a coffee (talking, when there is something to say), 8 at the table with a book and a pen
         // doing: the break under way ("smoke", "coffee", "walk", "cat"), or empty
         // tagAbove: the name goes above the head (for somebody whose food is below them on the screen)
         public static void Draw(DrawingContext dc, Point pos, double heading, Person who, int pose, double gait, double anim, double scale, string say, string doing, bool tagAbove = false)
@@ -1901,7 +1908,7 @@ namespace HaemaPlan
 
             dc.PushTransform(new RotateTransform(deg));
             dc.PushTransform(new ScaleTransform(scale, scale));
-            if (pose == 1 || pose == 5 || pose == 6) dc.DrawRoundedRectangle(Chair, ChairEdge, new Rect(-14.5, -10.5, 17, 21), 5, 5);
+            if (pose == 1 || pose >= 5) dc.DrawRoundedRectangle(Chair, ChairEdge, new Rect(-14.5, -10.5, 17, 21), 5, 5);
             else
             {
                 dc.DrawEllipse(Shoe, null, new Point(3.5 + 6 * s1, -5.2), 5, 3.1);
@@ -1915,6 +1922,29 @@ namespace HaemaPlan
             {
                 la = new Point(8.2, -8.6);
                 ra = new Point(8.2 - 1.8 * bite, 8.6 - 5.2 * bite);
+            }
+            else if (pose == 7)
+            {
+                // coffee and a chat: the cup comes up for a sip now and then, and the other hand talks along
+                double sip = Math.Max(0, Math.Sin(anim * 0.7));
+                bool talking = !string.IsNullOrEmpty(say);
+                la = new Point(8.2 + (talking ? 1.4 * Math.Sin(anim * 8) : 0), -8.6 - (talking ? 1.2 * Math.Cos(anim * 8) : 0));
+                ra = new Point(8.2 - 1.8 * sip, 8.6 - 5.2 * sip);
+            }
+            else if (pose == 8)
+            {
+                if (doing == "type")
+                {
+                    // at a laptop: both hands on the keys
+                    la = new Point(8.6 + 0.6 * Math.Sin(anim * 11), -4.4);
+                    ra = new Point(8.6 + 0.6 * Math.Sin(anim * 11 + 2.2), 4.4);
+                }
+                else
+                {
+                    // one hand holds the page down, the other writes
+                    la = new Point(8.2, -8.6);
+                    ra = new Point(8.6 + 0.7 * Math.Sin(anim * 9), 7.4 + 0.6 * Math.Sin(anim * 6.1 + 1));
+                }
             }
             else if (pose == 1) { la = new Point(6.5 + 0.9 * Math.Sin(anim * 10), -9.8); ra = new Point(6.5 + 0.9 * Math.Sin(anim * 10 + 2.1), 9.8); }
             else if (pose == 5)
@@ -1939,7 +1969,7 @@ namespace HaemaPlan
             else { la = new Point(-4.5 * s1, -bry - 0.4); ra = new Point(4.5 * s1, bry + 0.4); }
             Point lh = new Point(la.X + arx - 0.6, la.Y * 0.97), rh = new Point(ra.X + arx - 0.6 + reach, ra.Y * 0.97);
 
-            if (who.Item == "lunchbag" && pose != 6)
+            if (who.Item == "lunchbag" && pose < 6)
             {
                 // a big lunch bag hanging from the right hand (at the table it is unpacked)
                 var bag = new Rect(rh.X - 9.5, rh.Y + 3.2, 17, 12.5);
@@ -1956,6 +1986,7 @@ namespace HaemaPlan
                 dc.DrawLine(Stick, new Point(rh.X - 1.5, rh.Y + 1.5), tip);
                 dc.DrawLine(Stick, new Point(rh.X - 0.4, rh.Y + 2.4), new Point(tip.X + 0.9, tip.Y + 0.9));
             }
+            else if (pose == 8 && doing != "type") dc.DrawLine(PenBody, new Point(rh.X - 1.6, rh.Y + 2.6), new Point(rh.X + 4.4, rh.Y - 2.8));      // a pen
             dc.DrawEllipse(Skin, null, lh, 2.5, 2.5);
             dc.DrawEllipse(Skin, null, rh, 2.5, 2.5);
             dc.DrawEllipse(sleeve, sleeveEdge, la, arx, ary);
@@ -1965,7 +1996,7 @@ namespace HaemaPlan
                 dc.DrawLine(quilt, new Point(la.X - 0.6, la.Y - ary + 0.8), new Point(la.X - 0.6, la.Y + ary - 0.8));
                 dc.DrawLine(quilt, new Point(ra.X - 0.6, ra.Y - ary + 0.8), new Point(ra.X - 0.6, ra.Y + ary - 0.8));
             }
-            if ((who.Item == "coffee" || doing == "coffee") && pose != 6)
+            if (pose == 7 || ((who.Item == "coffee" || doing == "coffee") && pose < 6))
             {
                 dc.DrawEllipse(Brushes.White, CupEdge, rh, 3.3, 3.3);
                 dc.DrawEllipse(Coffee, null, rh, 2.2, 2.2);
@@ -2028,7 +2059,7 @@ namespace HaemaPlan
                 dc.DrawLine(GlassThin, new Point(gx, -5.4), new Point(hx + 0.8, -7.3));
                 dc.DrawLine(GlassThin, new Point(gx, 5.4), new Point(hx + 0.8, 7.3));
             }
-            bool smoking = pose == 3 && doing == "smoke", steam = (pose == 3 || pose == 5) && doing == "coffee";
+            bool smoking = pose == 3 && doing == "smoke", steam = pose == 7 || ((pose == 3 || pose == 5) && doing == "coffee");
             if (smoking)
             {
                 dc.DrawLine(Cig, new Point(hx + hr + 0.8, 2.0), new Point(hx + hr + 5.4, 2.8));
@@ -2100,21 +2131,80 @@ namespace HaemaPlan
             };
             string[] outside = { "smoke", "walk", "coffee", "smoke" };
             const int cell = 150;
-            int w = cell * 7, h = cell * who.Length;
+            int w = cell * 9, h = cell * who.Length;
             var dv = new DrawingVisual();
             using (var dc = dv.RenderOpen())
             {
                 dc.DrawRectangle(Ui.B(Ui.C(0xFDEFE6)), null, new Rect(0, 0, w, h));
                 for (int r = 0; r < who.Length; r++)
-                    for (int pose = 0; pose < 7; pose++)
-                        Draw(dc, new Point(64 + pose * cell, 62 + r * cell), pose == 0 ? 0.5 : (pose == 3 ? Math.PI : 0), who[r], pose, 1.2, pose == 6 ? 0.5 + r * 0.3 : 1.4, 2.2,
-                            pose == 3 && r == 0 ? "담배 타임~" : null, pose == 3 ? outside[r] : pose == 5 ? "coffee" : "");
+                    for (int pose = 0; pose < 9; pose++)
+                        Draw(dc, new Point(64 + pose * cell, 62 + r * cell), pose == 0 ? 0.5 : (pose == 3 ? Math.PI : 0), who[r], pose, 1.2, pose >= 6 ? 0.5 + r * 0.3 : 1.4, 2.2,
+                            pose == 3 && r == 0 ? "담배 타임~" : pose == 7 && r == 1 ? "진짜요?" : null, pose == 3 ? outside[r] : pose == 5 ? "coffee" : "");
             }
             var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
             rtb.Render(dv);
             var enc = new PngBitmapEncoder();
             enc.Frames.Add(BitmapFrame.Create(rtb));
             using (var fs = File.Create(path)) enc.Save(fs);
+        }
+    }
+
+    // What brings everybody to the table: lunch, coffee and a chat, or the study group.
+    static class Gather
+    {
+        public const int None = -1, Meal = 0, Coffee = 1, Study = 2;
+        static DateTime slotDay = DateTime.MinValue;
+        static List<int[]> slots;
+
+        // Coffee together comes round a few times a day, at times that follow from the date: every launcher in an office
+        // shows it at the same moment. Wednesdays and Thursdays have twice as many. Each entry: the start and the end,
+        // in minutes after midnight.
+        public static List<int[]> CoffeeSlots(DateTime day)
+        {
+            day = day.Date;
+            if (slots != null && day == slotDay) return slots;
+            bool often = day.DayOfWeek == DayOfWeek.Wednesday || day.DayOfWeek == DayOfWeek.Thursday;
+            // the breaks start somewhere in these stretches of the day
+            int[][] spans = often
+                ? new[] { new[] { 580, 610 }, new[] { 635, 660 }, new[] { 840, 890 }, new[] { 940, 1000 } }
+                : new[] { new[] { 600, 650 }, new[] { 900, 980 } };
+            var rnd = new Random(day.Year * 372 + day.Month * 31 + day.Day);
+            var list = new List<int[]>();
+            foreach (int[] span in spans)
+            {
+                int start = span[0] + rnd.Next(span[1] - span[0] + 1);
+                list.Add(new[] { start, start + 8 + rnd.Next(5) });
+            }
+            slotDay = day;
+            slots = list;
+            return list;
+        }
+
+        // a coffee break that would run into the lunch hour is left out
+        static bool NearLunch(int[] slot, int lunchFrom, int lunchTo)
+        {
+            return lunchFrom >= 0 && lunchFrom < lunchTo && slot[1] > lunchFrom - 10 && slot[0] < lunchTo + 10;
+        }
+
+        public static bool CoffeeOn(DateTime now, int lunchFrom, int lunchTo)
+        {
+            double m = now.TimeOfDay.TotalMinutes;
+            foreach (int[] slot in CoffeeSlots(now))
+                if (m >= slot[0] && m < slot[1]) return !NearLunch(slot, lunchFrom, lunchTo);
+            return false;
+        }
+
+        // the day's coffee breaks, for the menu: "10:23, 15:41"
+        public static string CoffeeText(DateTime day, int lunchFrom, int lunchTo)
+        {
+            return string.Join(", ", CoffeeSlots(day).Where(x => !NearLunch(x, lunchFrom, lunchTo)).Select(x => LunchSpot.TimeText(x[0])));
+        }
+
+        // what the clock says: the lunch hour (on Thursdays the study group meets instead), a coffee break, or nothing
+        public static int At(DateTime now, int lunchFrom, int lunchTo, bool coffee, bool study)
+        {
+            if (lunchFrom >= 0 && LunchSpot.On(lunchFrom, lunchTo, now)) return study && now.DayOfWeek == DayOfWeek.Thursday ? Study : Meal;
+            return coffee && CoffeeOn(now, lunchFrom, lunchTo) ? Coffee : None;
         }
     }
 
@@ -2132,6 +2222,12 @@ namespace HaemaPlan
             Soup = Ui.B(Ui.C(0xD98B4A)), Green = Ui.B(Ui.C(0x8DB36B)), Red = Ui.B(Ui.C(0xD9583B)), Egg = Ui.B(Ui.C(0xF2CF63)), Pot = Ui.B(Ui.C(0x4A4744)), Stew = Ui.B(Ui.C(0xD5653A));
         static readonly Pen WoodEdge = Ui.P(Ui.C(0xB98F63), 1.2), Grain = Ui.P(Color.FromArgb(70, 185, 143, 99), 0.8), TrayEdge = Ui.P(Ui.C(0xBDB5A8), 0.8), BoxEdge = Ui.P(Ui.C(0xC79A2C), 0.9),
             BowlEdge = Ui.P(Ui.C(0xA99F92), 0.7);
+        // for coffee and for the study group
+        static readonly Brush Cake = Ui.B(Ui.C(0xF7E3B5)), Biscuit = Ui.B(Ui.C(0xD9A766)), Choc = Ui.B(Ui.C(0x6B4A32)), Pink = Ui.B(Ui.C(0xF2A7BC)), Brew = Ui.B(Ui.C(0x7A5236)),
+            Sheet = Ui.B(Ui.C(0xFFFDF8)), CoverA = Ui.B(Ui.C(0x5A8FC8)), CoverB = Ui.B(Ui.C(0xD9785A)), CoverC = Ui.B(Ui.C(0x6FA57C)), Laptop = Ui.B(Ui.C(0xD4D7DC)), Keys = Ui.B(Ui.C(0xB9BDC4)),
+            Screen = Ui.B(Ui.C(0x3E4756)), Glow = Ui.B(Ui.C(0x9CC3E6)), Sticky = Ui.B(Ui.C(0xFFE27A)), Highlight = Ui.B(Color.FromArgb(130, 255, 214, 64));
+        static readonly Pen CakeEdge = Ui.P(Ui.C(0xC9A25E), 0.8), CreamLine = Ui.P(Ui.C(0xFFF8EC), 1.2), SheetEdge = Ui.P(Ui.C(0xA99F92), 0.7), TextLine = Ui.P(Color.FromArgb(120, 110, 100, 92), 0.7),
+            LaptopEdge = Ui.P(Ui.C(0x8E939B), 0.8), Rule = Ui.P(Color.FromArgb(110, 120, 160, 210), 0.6), PenInk = Ui.P(Ui.C(0x2F3B5C), 1.1);
 
         // "11:30", "1130", "11" or "11시 30분" as minutes after midnight
         public static bool ParseTime(string text, out int minutes)
@@ -2240,13 +2336,22 @@ namespace HaemaPlan
             return way;
         }
 
-        public void Draw(DrawingContext dc, double show, double anim)
+        // kind: what is on the table (Gather.Meal, Gather.Coffee or Gather.Study)
+        public void Draw(DrawingContext dc, double show, double anim, int kind = Gather.Meal)
         {
             if (show <= 0.01) return;
             dc.PushOpacity(Math.Min(1, show));
             dc.DrawRoundedRectangle(Shade, null, new Rect(Table.X + 2, Table.Y + 4, Table.Width, Table.Height), 10, 10);
             dc.DrawRoundedRectangle(Wood, WoodEdge, Table, 9, 9);
             dc.DrawRoundedRectangle(null, Grain, new Rect(Table.X + 3.5, Table.Y + 3.5, Table.Width - 7, Table.Height - 7), 6, 6);
+            if (kind == Gather.Coffee) DrawCoffee(dc, anim);
+            else if (kind == Gather.Study) DrawStudy(dc);
+            else DrawMeal(dc, anim);
+            dc.Pop();
+        }
+
+        void DrawMeal(DrawingContext dc, double anim)
+        {
             double cy = Table.Top + Table.Height / 2;
             for (int i = 0; i < Seats.Count; i++)
             {
@@ -2294,7 +2399,127 @@ namespace HaemaPlan
                     dc.DrawEllipse(Ui.B(Color.FromArgb(alpha, 255, 255, 255)), null, new Point(pot.X + 2.5 * Math.Sin(ph * 6 + i), pot.Y - 5 - 18 * ph), 2 + 3 * ph, 2 + 3 * ph);
                 }
             }
-            dc.Pop();
+        }
+
+        // coffee and a chat: something sweet at each place (the cups are in people's hands), biscuits to share and the pot in the middle
+        void DrawCoffee(DrawingContext dc, double anim)
+        {
+            double cy = Table.Top + Table.Height / 2;
+            for (int i = 0; i < Seats.Count; i++)
+            {
+                bool up = Seats[i].Y < Table.Top;
+                // beside the free hand: the cup is in the right one
+                double x = Seats[i].X + (up ? 9 : -9), y = up ? Table.Top + 12 : Table.Bottom - 12;
+                dc.DrawEllipse(Brushes.White, BowlEdge, new Point(x, y), 5.6, 5.6);
+                if (i % 3 == 0)
+                {
+                    // a slice of cake
+                    var slice = new StreamGeometry();
+                    using (StreamGeometryContext g = slice.Open())
+                    {
+                        g.BeginFigure(new Point(x - 3.6, y - 2.9), true, true);
+                        g.LineTo(new Point(x + 3.8, y), true, true);
+                        g.LineTo(new Point(x - 3.6, y + 2.9), true, true);
+                    }
+                    slice.Freeze();
+                    dc.DrawGeometry(Cake, CakeEdge, slice);
+                    dc.DrawLine(CreamLine, new Point(x - 3.0, y), new Point(x + 2.4, y));
+                    dc.DrawEllipse(Red, null, new Point(x - 2.2, y), 1.2, 1.2);
+                }
+                else if (i % 3 == 1)
+                {
+                    // a biscuit
+                    dc.DrawEllipse(Biscuit, CakeEdge, new Point(x, y), 3.5, 3.5);
+                    dc.DrawEllipse(Choc, null, new Point(x - 1.2, y - 0.9), 0.7, 0.7);
+                    dc.DrawEllipse(Choc, null, new Point(x + 1.3, y - 0.2), 0.7, 0.7);
+                    dc.DrawEllipse(Choc, null, new Point(x - 0.2, y + 1.5), 0.7, 0.7);
+                }
+                else
+                {
+                    // two macarons
+                    dc.DrawEllipse(Pink, null, new Point(x - 1.9, y - 0.9), 2.4, 2.4);
+                    dc.DrawEllipse(Green, null, new Point(x + 2.0, y + 1.1), 2.4, 2.4);
+                }
+            }
+            int perSide = (Seats.Count + 1) / 2;
+            for (int k = 0; k < perSide; k++)
+            {
+                double x = Table.Left + 6 + Pitch * (k + 0.5);
+                dc.DrawEllipse(Brushes.White, BowlEdge, new Point(x, cy), 7.2, 5.2);
+                dc.DrawEllipse(Biscuit, null, new Point(x - 3, cy - 0.6), 2.2, 2.2);
+                dc.DrawEllipse(Egg, null, new Point(x + 1.2, cy - 1.6), 2.0, 2.0);
+                dc.DrawEllipse(Choc, null, new Point(x + 1.6, cy + 1.9), 1.9, 1.9);
+                if (k + 1 >= perSide) continue;
+                var pot = new Point(x + Pitch / 2, cy);
+                dc.DrawRoundedRectangle(Pot, null, new Rect(pot.X + 4.5, pot.Y - 1.7, 6, 3.4), 1.6, 1.6);       // the handle
+                dc.DrawEllipse(Pot, null, pot, 6.8, 6.8);
+                dc.DrawEllipse(Brew, null, pot, 4.8, 4.8);
+                for (int i = 0; i < 3; i++)
+                {
+                    double ph = (anim * 0.3 + i / 3.0 + k * 0.17) % 1.0;
+                    byte alpha = (byte)(120 * Math.Sin(Math.PI * ph));
+                    dc.DrawEllipse(Ui.B(Color.FromArgb(alpha, 255, 255, 255)), null, new Point(pot.X + 2.5 * Math.Sin(ph * 6 + i), pot.Y - 5 - 18 * ph), 2 + 3 * ph, 2 + 3 * ph);
+                }
+            }
+        }
+
+        // the study group: a book, a laptop or a notebook at each place, and a pile of books down the middle
+        void DrawStudy(DrawingContext dc)
+        {
+            double cy = Table.Top + Table.Height / 2;
+            for (int i = 0; i < Seats.Count; i++)
+            {
+                bool up = Seats[i].Y < Table.Top;
+                double x = Seats[i].X, y = up ? Table.Top + 12.5 : Table.Bottom - 12.5, far = up ? 1 : -1;       // far: towards the middle of the table
+                if (i % 3 == 0)
+                {
+                    // an open book
+                    dc.DrawRoundedRectangle(i % 2 == 0 ? CoverA : CoverB, null, new Rect(x - 13, y - 8, 26, 16), 2, 2);
+                    dc.DrawRectangle(Sheet, SheetEdge, new Rect(x - 12, y - 7, 12, 14));
+                    dc.DrawRectangle(Sheet, SheetEdge, new Rect(x, y - 7, 12, 14));
+                    dc.DrawRectangle(Highlight, null, new Rect(x + 2, y - 1.3, 8, 2.6));
+                    foreach (double dy in new[] { -4.0, 0, 4.0 })
+                    {
+                        dc.DrawLine(TextLine, new Point(x - 10, y + dy), new Point(x - 2.5, y + dy));
+                        dc.DrawLine(TextLine, new Point(x + 2.5, y + dy), new Point(x + 10, y + dy));
+                    }
+                }
+                else if (i % 3 == 1)
+                {
+                    // a laptop: the keys towards whoever sits there, the screen standing up at the far edge
+                    dc.DrawRoundedRectangle(Laptop, LaptopEdge, new Rect(x - 11.5, y - 7.5, 23, 15), 2.5, 2.5);
+                    dc.DrawRoundedRectangle(Keys, null, new Rect(x - 8.5, y - 1.2 * far - 3.2, 17, 6.4), 1.2, 1.2);
+                    dc.DrawRoundedRectangle(Screen, null, new Rect(x - 11.5, far > 0 ? y + 4.3 : y - 7.5, 23, 3.2), 1.4, 1.4);
+                    dc.DrawRectangle(Glow, null, new Rect(x - 9.5, far > 0 ? y + 4.3 : y - 5.4, 19, 1.1));
+                }
+                else
+                {
+                    // a notebook with a sticky note beside it
+                    dc.DrawRoundedRectangle(Sheet, SheetEdge, new Rect(x - 10, y - 7.5, 16, 15), 1.5, 1.5);
+                    foreach (double dy in new[] { -4.0, -1.3, 1.4, 4.1 }) dc.DrawLine(Rule, new Point(x - 8, y + dy), new Point(x + 4, y + dy));
+                    dc.DrawLine(PenInk, new Point(x - 7, y - 4.2), new Point(x - 1, y - 4.2));
+                    dc.DrawLine(PenInk, new Point(x - 7, y - 1.5), new Point(x + 2, y - 1.5));
+                    dc.DrawRectangle(Sticky, null, new Rect(x + 7.5, y - 3, 6, 6));
+                }
+            }
+            int perSide = (Seats.Count + 1) / 2;
+            for (int k = 0; k < perSide; k++)
+            {
+                double x = Table.Left + 6 + Pitch * (k + 0.5);
+                // a small pile of books
+                dc.DrawRoundedRectangle(k % 2 == 0 ? CoverC : CoverA, SheetEdge, new Rect(x - 8.5, cy - 3.5, 16, 8), 1.5, 1.5);
+                dc.DrawRoundedRectangle(k % 2 == 0 ? CoverB : CoverC, SheetEdge, new Rect(x - 6.5, cy - 4.5, 15, 8), 1.5, 1.5);
+                dc.DrawRectangle(Sheet, null, new Rect(x - 4, cy - 2.8, 7, 1.8));
+                if (k + 1 >= perSide) continue;
+                // pens in a pot, and notes
+                var cup = new Point(x + Pitch / 2, cy);
+                dc.DrawRectangle(Sticky, null, new Rect(cup.X - 11, cup.Y - 1, 5.5, 5.5));
+                dc.DrawRectangle(Pink, null, new Rect(cup.X + 5.5, cup.Y - 4.5, 5.5, 5.5));
+                dc.DrawEllipse(Pot, null, cup, 4.4, 4.4);
+                dc.DrawEllipse(Red, null, new Point(cup.X - 1.4, cup.Y - 1.0), 1.1, 1.1);
+                dc.DrawEllipse(CoverA, null, new Point(cup.X + 1.5, cup.Y - 0.6), 1.1, 1.1);
+                dc.DrawEllipse(Egg, null, new Point(cup.X - 0.1, cup.Y + 1.6), 1.1, 1.1);
+            }
         }
     }
 
@@ -2313,6 +2538,7 @@ namespace HaemaPlan
         public int Rank;                        // how many people before this one sit in the same room
         public int OutRank, OutMates;           // place among the people who go outside, and how many of them there are
         public LunchSpot Lunch;                 // the table everybody eats at (set by the layer)
+        public int Meet;                        // what the table is for this time: Gather.Meal, Gather.Coffee or Gather.Study (set by the layer)
         readonly Random rnd;
         readonly List<string> kinds;
         readonly List<Point> path = new List<Point>();
@@ -2344,7 +2570,7 @@ namespace HaemaPlan
                     case Mode.Out: return 3;
                     case Mode.Pet: return 4;
                     case Mode.Sip: return 5;
-                    case Mode.Lunch: return 6;
+                    case Mode.Lunch: return Meet == Gather.Coffee ? 7 : Meet == Gather.Study ? 8 : 6;
                 }
                 return 2;
             }
@@ -2352,6 +2578,10 @@ namespace HaemaPlan
         public void Reset() { placed = false; }
         public bool GoesOut { get { return kinds.Contains("smoke") || kinds.Contains("walk"); } }
         public bool AtLunch { get { return lunching; } }        // on the way to the table, or at it
+        public bool AtTable { get { return mode == Mode.Lunch; } }
+        // small talk at the table (the layer sees to it that they speak one at a time)
+        public void Chat() { if (mode == Mode.Lunch && Meet != Gather.Meal) Speak(Pick(Meet == Gather.Study ? StudyChat : CoffeeChat)); }
+        string Pick(string[] words) { return words[rnd.Next(words.Length)]; }
         public bool Seated { get { return mode == Mode.Desk || mode == Mode.Sip; } }
         public int RoomNow { get { return room; } }
         // the cat has come over to say hello
@@ -2547,7 +2777,7 @@ namespace HaemaPlan
             lunching = true;
             wasOut = false;
             Doing = "";
-            if (rnd.NextDouble() < 0.6) Speak(Who.Item == "lunchbag" ? "도시락 먹자~♪" : "밥 먹으러 가요~");
+            if (rnd.NextDouble() < 0.6) Speak(Meet == Gather.Coffee ? Pick(CoffeeGo) : Meet == Gather.Study ? Pick(StudyGo) : Who.Item == "lunchbag" ? "도시락 먹자~♪" : "밥 먹으러 가요~");
         }
 
         // back to work
@@ -2559,7 +2789,7 @@ namespace HaemaPlan
             if (home == room) way.Add(Seat(map));
             else way.AddRange(map.Way(room, home, Seat(map)));
             SetPath(way, home, Mode.Desk);
-            if (rnd.NextDouble() < 0.5) Speak("잘 먹었습니다~");
+            if (rnd.NextDouble() < 0.5) Speak(Meet == Gather.Coffee ? Pick(CoffeeBye) : Meet == Gather.Study ? Pick(StudyBye) : "잘 먹었습니다~");
         }
 
         // for a still picture: already at the table
@@ -2578,7 +2808,7 @@ namespace HaemaPlan
 
         public void EndLunch()
         {
-            if (mode == Mode.Lunch) mode = Mode.Desk;
+            if (mode == Mode.Lunch) { mode = Mode.Desk; SayT = 0; }
             lunching = false;
             placed = false;
         }
@@ -2607,11 +2837,19 @@ namespace HaemaPlan
                     break;
                 case Mode.Lunch:
                     if (Lunch != null && Index < Lunch.Seats.Count) Pos = Lunch.Seats[Index];
-                    if (rnd.NextDouble() < 0.7) Speak(LunchWords[rnd.Next(LunchWords.Length)]);
+                    if (rnd.NextDouble() < 0.7) Speak(Meet == Gather.Coffee ? Pick(CoffeeSit) : Meet == Gather.Study ? Pick(StudySit) : LunchWords[rnd.Next(LunchWords.Length)]);
                     break;
             }
         }
         static readonly string[] LunchWords = { "잘 먹겠습니다~", "맛있겠다~", "배고팠어요~", "오늘 메뉴 좋네요" };
+        static readonly string[] CoffeeGo = { "커피 타임~", "커피 한 잔 해요~", "잠깐 쉬어요~" };
+        static readonly string[] CoffeeSit = { "커피 향 좋다~", "한 잔 할까요~", "오늘은 뭐 마셔요?" };
+        static readonly string[] CoffeeChat = { "ㅋㅋㅋ", "진짜요?", "주말에 뭐 했어요?", "이 커피 맛있네~", "오늘 점심 뭐 먹죠?", "그 얘기 들었어요?", "아 맞다!", "대박", "저도요~", "그러니까요~", "하하하", "요즘 바쁘죠?" };
+        static readonly string[] CoffeeBye = { "잘 마셨어요~", "다시 일하러~", "또 얘기해요~" };
+        static readonly string[] StudyGo = { "스터디 가요~", "공부하러 가요~", "책 챙겨서~" };
+        static readonly string[] StudySit = { "오늘은 어디부터죠?", "시작할까요~", "책 펴요~" };
+        static readonly string[] StudyChat = { "음…", "아하!", "여기 중요해요", "다음 장!", "질문 있어요", "필기 중…", "이건 왜 그렇죠?", "오~ 그렇구나", "밑줄 쫙", "한 번 더요" };
+        static readonly string[] StudyBye = { "수고하셨어요~", "오늘은 여기까지!", "다음 주에 또~" };
 
         // lunchNow: it is the time everybody eats together
         public void Step(double dt, DateTime now, CatMap map, CatLayer cat, bool lunchNow)
@@ -2706,10 +2944,14 @@ namespace HaemaPlan
         public CatLayer Cat;        // so that people can find the cat
         public LunchSpot Lunch;     // the table, once the rooms are known
         public bool Active;
+        public bool CoffeeOn = true, StudyOn = true;     // coffee together now and then; the study group in Thursday's lunch hour
         int lunchFrom = -1, lunchTo = -1;       // minutes after midnight; -1: nobody eats together
         string lunchRoom = "";
         DateTime lunchForced = DateTime.MinValue;
-        double tableShow, steam;
+        int forcedKind = Gather.Meal, tableKind = Gather.Meal;      // what "now, for a look" asked for; what is on the table
+        double tableShow, steam, talkIn = 2;
+        int lastTalker = -1;
+        Random talk = new Random();
 
         public PeopleLayer() { IsHitTestVisible = false; }
 
@@ -2717,6 +2959,7 @@ namespace HaemaPlan
         {
             Sims.Clear();
             for (int i = 0; i < people.Count; i++) Sims.Add(new PersonSim(people[i], i, seed < 0 ? -1 : seed + i));
+            talk = seed < 0 ? new Random() : new Random(seed + 77);
             tableShow = 0;
             Arrange();
         }
@@ -2753,20 +2996,26 @@ namespace HaemaPlan
             foreach (PersonSim s in Sims) s.Lunch = Lunch;
         }
 
-        public bool LunchNow(DateTime now)
+        // what brings everybody to the table right now: Gather.Meal, Gather.Coffee, Gather.Study, or Gather.None
+        public int GatherNow(DateTime now)
         {
-            return Lunch != null && (now < lunchForced || (lunchFrom >= 0 && LunchSpot.On(lunchFrom, lunchTo, now)));
+            if (Lunch == null) return Gather.None;
+            if (now < lunchForced) return forcedKind;
+            return Gather.At(now, lunchFrom, lunchTo, CoffeeOn, StudyOn);
         }
 
-        // "eat now", for a look at it
-        public void ForceLunch(double minutes) { lunchForced = DateTime.Now.AddMinutes(minutes); }
+        // "now", for a look at it
+        public void Force(int kind, double minutes) { forcedKind = kind; lunchForced = DateTime.Now.AddMinutes(minutes); }
+        public void ForceLunch(double minutes) { Force(Gather.Meal, minutes); }
 
         // for a still picture: everybody at the table, or back at work
-        public void ShowLunch(bool on)
+        public void ShowLunch(bool on, int kind = Gather.Meal)
         {
             if (on && Lunch != null && Map != null && Map.Valid)
             {
-                foreach (PersonSim s in Sims) s.SitAtLunch(Map);
+                tableKind = kind;
+                foreach (PersonSim s in Sims) { s.Meet = kind; s.SitAtLunch(Map); }
+                for (int i = 0; i < Sims.Count; i += 3) Sims[i].Chat();     // a word or two, for the picture
                 tableShow = 1;
             }
             else
@@ -2804,16 +3053,37 @@ namespace HaemaPlan
             if (index >= 0 && index < Sims.Count) Sims[index].ForceBreak(DateTime.Now);
         }
 
+        // Small talk over coffee, and the odd word at the study group: one at a time, and not the same one twice running.
+        void Talk(double dt, int kind)
+        {
+            if (kind != Gather.Coffee && kind != Gather.Study) return;
+            if (Sims.Any(x => x.AtTable && x.SayT > 0)) return;       // let them finish
+            talkIn -= dt;
+            if (talkIn > 0) return;
+            List<PersonSim> seated = Sims.Where(x => x.AtTable).ToList();
+            if (seated.Count == 0) return;
+            int pick = talk.Next(seated.Count);
+            if (seated.Count > 1 && seated[pick].Index == lastTalker) pick = (pick + 1) % seated.Count;
+            seated[pick].Chat();
+            lastTalker = seated[pick].Index;
+            talkIn = kind == Gather.Study ? 4 + talk.NextDouble() * 9 : 0.8 + talk.NextDouble() * 3.4;
+        }
+
         // One tick of the window's animation clock. Returns true while somebody is walking.
         // People at their desks (or eating) only fidget, so they are redrawn on the slow frames only.
-        public bool Tick(double dt, bool slowFrame)
+        public bool Tick(double dt, bool slowFrame) { return Tick(dt, slowFrame, DateTime.Now); }
+
+        public bool Tick(double dt, bool slowFrame, DateTime clock)
         {
             if (!Active || Sims.Count == 0) return false;
             bool moving = false, anyone = false;
-            DateTime clock = DateTime.Now;
-            bool lunch = LunchNow(clock);
+            int kind = GatherNow(clock);
+            bool lunch = kind != Gather.None;
+            if (lunch) tableKind = kind;
+            Talk(Math.Min(dt, 0.1), kind);
             foreach (PersonSim s in Sims)
             {
+                if (lunch) s.Meet = kind;
                 s.Step(dt, clock, Map, Cat, lunch);
                 if (s.Moving || s.SayT > 0) moving = true;
                 if (s.AtLunch) anyone = true;
@@ -2834,9 +3104,10 @@ namespace HaemaPlan
         {
             if (Map == null || !Map.Valid) return;
             foreach (PersonSim s in Sims) s.Settle(Map);
-            if (Lunch != null) Lunch.Draw(dc, tableShow, steam);
+            if (Lunch != null) Lunch.Draw(dc, tableShow, steam, tableKind);
             foreach (PersonSim s in Sims.OrderBy(x => x.Pos.Y))
-                PersonArt.Draw(dc, s.Pos, s.Heading, s.Who, s.Pose, s.Gait, s.Anim + s.Index * 1.3, Scale, s.SayT > 0 ? s.Say : null, s.Doing, s.Pose == 6 && s.Heading > 0);
+                PersonArt.Draw(dc, s.Pos, s.Heading, s.Who, s.Pose, s.Gait, s.Anim + s.Index * 1.3, Scale, s.SayT > 0 ? s.Say : null,
+                    s.Pose == 8 && s.Index % 3 == 1 ? "type" : s.Doing, s.Pose >= 6 && s.Heading > 0);        // at the study group every third place has a laptop
         }
     }
 
@@ -3028,6 +3299,13 @@ namespace HaemaPlan
         public Row Row;
         public RoomChrome Chrome;
         public List<Tile> TileList = new List<Tile>();
+        public Border NameLabel;            // the room's name: a click on it starts the renaming
+        public TextBox NameEditor;          // the box the new name is typed in, while that is going on
+        public const int NameMax = 40;
+        readonly MainWindow main;
+        readonly Tone look;
+        Grid headGrid;
+        Run nameRun;
         WrapPanel wrap;
         ScrollViewer scroll;
         Button addBtn;
@@ -3037,7 +3315,9 @@ namespace HaemaPlan
         public RoomView(MainWindow win, Row row, Room room, int number, RoomChrome chrome)
         {
             Row = row; Room = room; Chrome = chrome;
+            main = win;
             Tone tone = Tone.Of(room.Color);
+            look = tone;
             chrome.Tone = tone;
             chrome.Decor = room.Decor;
             Children.Add(chrome);
@@ -3054,11 +3334,31 @@ namespace HaemaPlan
                 Child = new TextBlock { Text = number.ToString(), Foreground = Brushes.White, FontSize = 10.5, FontWeight = FontWeights.Bold, FontFamily = Ui.Head }
             };
             head.Children.Add(badge);
-            var name = new TextBlock { FontFamily = Ui.Head, FontSize = 14.5, FontWeight = FontWeights.ExtraBold, Foreground = Ui.B(Ui.Ink), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
-            name.Inlines.Add(new Run(room.Name));
+            // the name: a click on it turns it into a box to type the new name in
+            var name = new TextBlock { FontFamily = Ui.Head, FontSize = 14.5, FontWeight = FontWeights.ExtraBold, Foreground = Ui.B(Ui.Ink), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+            nameRun = new Run(room.Name);
+            name.Inlines.Add(nameRun);
             name.Inlines.Add(new Run("  " + room.Items.Count) { FontSize = 11, FontWeight = FontWeights.Bold, Foreground = Ui.B(tone.Deep) });
-            Grid.SetColumn(name, 1);
-            head.Children.Add(name);
+            NameLabel = new Border
+            {
+                Child = name, CornerRadius = new CornerRadius(6), Background = Brushes.Transparent, Padding = new Thickness(5, 1, 5, 2), Margin = new Thickness(3, 0, 0, 0),
+                HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Cursor = Cursors.Hand, ToolTip = "누르면 방 이름을 바꿀 수 있어요"
+            };
+            Brush hover = Ui.B(Ui.A(tone.Accent, 50));
+            bool armed = false;
+            NameLabel.MouseEnter += delegate { NameLabel.Background = hover; };
+            NameLabel.MouseLeave += delegate { NameLabel.Background = Brushes.Transparent; armed = false; };
+            NameLabel.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e) { armed = true; e.Handled = true; };
+            NameLabel.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
+            {
+                if (!armed) return;
+                armed = false;
+                e.Handled = true;
+                BeginRename();
+            };
+            Grid.SetColumn(NameLabel, 1);
+            head.Children.Add(NameLabel);
+            headGrid = head;
             addBtn = new Button { Content = "\uE710", Style = (Style)Application.Current.FindResource("IconBtn"), Width = 24, Height = 24, FontSize = 10.5, ToolTip = "폴더 추가", Opacity = 0 };
             addBtn.Click += delegate { win.AddItemDialog(room); };
             Grid.SetColumn(addBtn, 2);
@@ -3108,6 +3408,53 @@ namespace HaemaPlan
                 if (t != null) win.ShowItemMenu(this, t); else win.ShowRoomMenu(this);
                 e.Handled = true;
             };
+        }
+
+        // The name becomes a box to type in. Enter, or a click somewhere else, keeps what was typed; Esc leaves the name alone.
+        public void BeginRename()
+        {
+            if (NameEditor != null) return;
+            var box = new TextBox
+            {
+                Text = Room.Name, MaxLength = NameMax, FontFamily = Ui.Head, FontSize = 14, FontWeight = FontWeights.ExtraBold, Foreground = Ui.B(Ui.Ink), Background = Brushes.White,
+                BorderBrush = Ui.B(look.Accent), BorderThickness = new Thickness(1.5), Padding = new Thickness(4, 0, 4, 0), Margin = new Thickness(3, 0, 6, 0), MinWidth = 90,
+                VerticalAlignment = VerticalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center
+            };
+            // (each only for the box that is up now: one that was closed gives up the keyboard a moment later)
+            box.PreviewKeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (NameEditor != box) return;
+                if (e.Key == Key.Enter) { EndRename(true); e.Handled = true; }
+                else if (e.Key == Key.Escape) { EndRename(false); e.Handled = true; }
+            };
+            box.LostKeyboardFocus += delegate(object s, KeyboardFocusChangedEventArgs e)
+            {
+                if (NameEditor != box) return;
+                if (e.NewFocus is ContextMenu || e.NewFocus is MenuItem) return;       // the box's own menu (paste): the keyboard comes back
+                EndRename(true);
+            };
+            Grid.SetColumn(box, 1);
+            NameEditor = box;
+            NameLabel.Visibility = Visibility.Collapsed;
+            headGrid.Children.Add(box);
+            box.Focus();
+            box.SelectAll();
+            main.SetStatus("방 이름을 적고 Enter  ·  Esc는 취소");
+        }
+
+        // returns true when the room has a new name now
+        public bool EndRename(bool keep)
+        {
+            TextBox box = NameEditor;
+            if (box == null) return false;
+            NameEditor = null;      // before anything else: taking the box away costs it the keyboard, which would end the renaming a second time
+            string typed = box.Text;
+            headGrid.Children.Remove(box);
+            NameLabel.Background = Brushes.Transparent;
+            NameLabel.Visibility = Visibility.Visible;
+            if (!keep || !main.NameRoom(Room, typed)) return false;
+            nameRun.Text = Room.Name;
+            return true;
         }
 
         // how far down the folders reach, in this view's coordinates
@@ -3768,6 +4115,97 @@ namespace HaemaPlan
         }
     }
 
+    // Every room's name on one sheet, laid out like the plan itself. It comes up by itself the first time the launcher
+    // is opened: the rooms it starts with are only a suggestion, and here they get the names their user wants.
+    class NamesDialog : Window
+    {
+        public readonly List<TextBox> Boxes = new List<TextBox>();      // one for each room, in reading order
+        public string[] Names;                                          // what was typed, once the button has been pressed
+
+        public NamesDialog(Window owner, Plan plan, bool first)
+        {
+            Title = first ? "처음 오셨네요  ·  방 이름 정하기" : "방 이름 한꺼번에 바꾸기";
+            if (owner != null && owner.IsVisible) { Owner = owner; WindowStartupLocation = WindowStartupLocation.CenterOwner; }
+            else WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            SizeToContent = SizeToContent.Height;
+            Width = 580;
+            ResizeMode = ResizeMode.NoResize;
+            ShowInTaskbar = false;
+            Background = Ui.B(Ui.Paper);
+            FontFamily = Ui.Body;
+            FontSize = 12.5;
+            UseLayoutRounding = true;
+            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+
+            int count = plan.Rows.Sum(x => x.Rooms.Count), number = 101;
+            var sp = new StackPanel { Margin = new Thickness(20, 16, 20, 16) };
+            sp.Children.Add(new TextBlock { Text = first ? "방 " + count + "개로 시작해요" : "방 이름", FontFamily = Ui.Head, FontSize = 16, FontWeight = FontWeights.ExtraBold, Foreground = Ui.B(Ui.Ink) });
+            sp.Children.Add(new TextBlock
+            {
+                Text = first ? "추천 구성을 넣어 두었어요. 이름은 그대로 써도 되고, 쓰기 편한 이름으로 고쳐 적어도 돼요." : "바꾸고 싶은 이름만 고쳐 적으세요.",
+                TextWrapping = TextWrapping.Wrap, Foreground = Ui.B(Ui.Sub), FontSize = 12, Margin = new Thickness(0, 5, 0, 12)
+            });
+
+            // the plan in small: walls round the rooms, a hall under every other row, and in each room a box to type its name in
+            var rows = new StackPanel();
+            for (int r = 0; r < plan.Rows.Count; r++)
+            {
+                Row row = plan.Rows[r];
+                bool hall = r % 2 == 1;
+                if (r > 0) rows.Children.Add(new Border { Height = hall ? 12 : 4, Background = hall ? Ui.B(Ui.HallFloor) : null, Margin = new Thickness(0, hall ? 4 : 0, 0, hall ? 4 : 0) });
+                var g = new Grid();
+                for (int i = 0; i < row.Rooms.Count; i++)
+                {
+                    Room room = row.Rooms[i];
+                    Tone tone = Tone.Of(room.Color);
+                    g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(0.3, room.Width), GridUnitType.Star) });
+                    var top = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 7) };
+                    top.Children.Add(new Border
+                    {
+                        CornerRadius = new CornerRadius(6), Background = Ui.B(tone.Accent), Padding = new Thickness(6, 2, 6, 2), VerticalAlignment = VerticalAlignment.Center,
+                        Child = new TextBlock { Text = (number++).ToString(), Foreground = Brushes.White, FontSize = 10.5, FontWeight = FontWeights.Bold, FontFamily = Ui.Head }
+                    });
+                    top.Children.Add(new TextBlock
+                    {
+                        Text = room.Items.Count > 0 ? "폴더 " + room.Items.Count + "개" : "빈 방", FontSize = 11, Foreground = Ui.B(tone.Deep), VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(7, 0, 0, 0)
+                    });
+                    var box = new TextBox
+                    {
+                        Text = room.Name, MaxLength = RoomView.NameMax, FontFamily = Ui.Head, FontSize = 13.5, FontWeight = FontWeights.Bold, Foreground = Ui.B(Ui.Ink),
+                        Padding = new Thickness(6, 5, 6, 5), BorderBrush = Ui.B(tone.Accent), BorderThickness = new Thickness(1.5)
+                    };
+                    box.GotKeyboardFocus += delegate { box.SelectAll(); };
+                    Boxes.Add(box);
+                    var cell = new StackPanel { Margin = new Thickness(10, 9, 10, 11) };
+                    cell.Children.Add(top);
+                    cell.Children.Add(box);
+                    var floor = new Border { Background = Ui.B(tone.Floor), Margin = new Thickness(i == 0 ? 0 : 4, 0, 0, 0), Child = cell };
+                    Grid.SetColumn(floor, i);
+                    g.Children.Add(floor);
+                }
+                rows.Children.Add(g);
+            }
+            sp.Children.Add(new Border { Background = Ui.B(Ui.Wall), Padding = new Thickness(4), CornerRadius = new CornerRadius(3), Child = rows });
+            sp.Children.Add(new TextBlock
+            {
+                Text = "방 이름은 나중에도 평면도에서 이름을 누르면 바로 바꿀 수 있어요.\n방을 늘리거나 줄이려면 오른쪽 위 … 메뉴의 ‘평면 구성 바꾸기’를 쓰세요.",
+                TextWrapping = TextWrapping.Wrap, Foreground = Ui.B(Ui.Sub), FontSize = 11.5, Margin = new Thickness(0, 12, 0, 0)
+            });
+            var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
+            var cancel = new Button { Content = first ? "추천 이름 그대로" : "취소", IsCancel = true, Style = (Style)Application.Current.FindResource("DlgBtn"), Margin = new Thickness(0, 0, 8, 0) };
+            var ok = new Button { Content = first ? "이 이름으로 시작" : "바꾸기", IsDefault = true, Style = (Style)Application.Current.FindResource("DlgBtn"), Background = Ui.B(Ui.Ink), Foreground = Brushes.White };
+            ok.Click += delegate { Names = Read(); DialogResult = true; };
+            btns.Children.Add(cancel);
+            btns.Children.Add(ok);
+            sp.Children.Add(btns);
+            Content = sp;
+            Loaded += delegate { if (Boxes.Count > 0) { Boxes[0].Focus(); Boxes[0].SelectAll(); } };
+        }
+
+        public string[] Read() { return Boxes.Select(x => x.Text.Trim()).ToArray(); }
+    }
+
     // ------------------------------------------------------------------ native bits
     static class Native
     {
@@ -3939,7 +4377,7 @@ namespace HaemaPlan
         public static Tile DragTile;
         public const string DragFormat = "HaemaPlan.Tile";
 
-        const string HintText = "폴더를 방으로 끌어다 놓으면 추가돼요   ·   우클릭으로 편집   ·   Ctrl+F 찾기";
+        const string HintText = "폴더를 방으로 끌어다 놓으면 추가돼요   ·   방 이름을 누르면 바꿀 수 있어요   ·   우클릭으로 편집   ·   Ctrl+F 찾기";
         const double HallH = 56, ExtWall = 6, HalfWall = 2, HallWall = 4;
         static readonly string[] DecorKeys = { "desk", "table", "sofa", "shelf", "bed", "plant", "none" };
         static readonly string[] DecorLabels = { "책상", "회의 테이블", "소파", "책장", "침대", "화분", "없음" };
@@ -4085,6 +4523,7 @@ namespace HaemaPlan
             SizeChanged += delegate { if (WindowState == WindowState.Maximized) SyncWindowState(); };
             LocationChanged += delegate { if (WindowState == WindowState.Maximized) SyncWindowState(); };
             PreviewKeyDown += OnKey;
+            PreviewMouseDown += OnMouseDownAnywhere;
             Closing += delegate(object s, System.ComponentModel.CancelEventArgs e)
             {
                 if (snapshotPath != null) return;
@@ -4380,6 +4819,8 @@ namespace HaemaPlan
 
         void ApplyPeople()
         {
+            people.CoffeeOn = Plan.Coffee;
+            people.StudyOn = Plan.Study;
             people.SetLunch(Plan.Lunch, Plan.LunchRoom);
             people.SetPeople(Plan.People, snapshotPath != null ? 21 : -1);
             people.Active = Plan.People.Count > 0 && snapshotPath == null;
@@ -4537,7 +4978,7 @@ namespace HaemaPlan
             if (p == null || p.Rows.Count == 0)
             {
                 Plan d = Store.Default();
-                if (p != null) { d.Title = p.Title; d.Left = p.Left; d.Top = p.Top; d.Width = p.Width; d.Height = p.Height; d.Pinned = p.Pinned; d.Maximized = p.Maximized; d.Cat = p.Cat; d.Opacity = p.Opacity; d.AutoUpdate = p.AutoUpdate; d.Background = p.Background; d.AutoStart = p.AutoStart; d.People = p.People; d.Todo = p.Todo; d.TodoShown = p.TodoShown; d.Lunch = p.Lunch; d.LunchRoom = p.LunchRoom; }
+                if (p != null) { d.Title = p.Title; d.Left = p.Left; d.Top = p.Top; d.Width = p.Width; d.Height = p.Height; d.Pinned = p.Pinned; d.Maximized = p.Maximized; d.Cat = p.Cat; d.Opacity = p.Opacity; d.AutoUpdate = p.AutoUpdate; d.Background = p.Background; d.AutoStart = p.AutoStart; d.People = p.People; d.Todo = p.Todo; d.TodoShown = p.TodoShown; d.Lunch = p.Lunch; d.LunchRoom = p.LunchRoom; d.Coffee = p.Coffee; d.Study = p.Study; }
                 p = d;
             }
             Plan = p;
@@ -4556,6 +4997,102 @@ namespace HaemaPlan
             Dispatcher.BeginInvoke(new Action(Rebuild));
         }
 
+        // ---------------------------------------------------------- room names
+        // A room's name is also how people find their desks and how the lunch table finds its room, so whoever
+        // pointed at a room keeps pointing at it under its new name. Returns how many rooms got a new name.
+        public int RenameRooms(IList<Room> rooms, IList<string> names)
+        {
+            var all = new List<Room>();
+            foreach (Row row in Plan.Rows) all.AddRange(row.Rooms);
+            Func<string, Room> find = delegate(string text)
+            {
+                string want = (text ?? "").Trim();
+                return want.Length == 0 ? null : all.FirstOrDefault(x => string.Equals((x.Name ?? "").Trim(), want, StringComparison.OrdinalIgnoreCase));
+            };
+            List<Room> desks = Plan.People.Select(w => find(w.Room)).ToList();
+            Room table = find(Plan.LunchRoom);
+            int changed = 0;
+            for (int i = 0; i < rooms.Count && i < names.Count; i++)
+            {
+                string fresh = (names[i] ?? "").Trim();
+                if (fresh.Length > RoomView.NameMax) fresh = fresh.Substring(0, RoomView.NameMax);
+                if (fresh.Length == 0 || fresh == rooms[i].Name) continue;
+                rooms[i].Name = fresh;
+                changed++;
+            }
+            if (changed == 0) return 0;
+            for (int i = 0; i < desks.Count; i++) if (desks[i] != null) Plan.People[i].Room = desks[i].Name;
+            if (table != null && Plan.LunchRoom != table.Name)
+            {
+                Plan.LunchRoom = table.Name;
+                people.SetLunch(Plan.Lunch, Plan.LunchRoom);
+            }
+            return changed;
+        }
+
+        // one room, renamed where it stands in the plan (or from its menu); false when the name stays as it was
+        public bool NameRoom(Room room, string name)
+        {
+            string old = room.Name;
+            if (RenameRooms(new[] { room }, new[] { name }) == 0) return false;
+            SetStatus("'" + old + "' 방의 이름을 '" + room.Name + "'(으)로 바꿨어요");
+            Commit();
+            return true;
+        }
+
+        // Every room's name on one sheet. The first time the launcher is opened it comes up by itself: the rooms it
+        // starts with are only a suggestion.
+        void NameRooms(bool first)
+        {
+            var all = new List<Room>();
+            foreach (Row row in Plan.Rows) all.AddRange(row.Rooms);
+            var sheet = new NamesDialog(this, Plan, first);
+            int changed = sheet.ShowDialog() == true && sheet.Names != null ? RenameRooms(all, sheet.Names) : 0;
+            if (changed > 0) Commit();
+            SetStatus(changed > 0 ? "방 " + changed + "개의 이름을 바꿨어요  ·  평면도에서 방 이름을 누르면 언제든 다시 바꿀 수 있어요"
+                : first ? "추천 구성으로 시작해요  ·  방 이름을 누르면 언제든 바꿀 수 있어요" : "방 이름은 그대로예요");
+        }
+
+        // A click anywhere but in the box a room's name is being typed in keeps what was typed.
+        void OnMouseDownAnywhere(object s, MouseButtonEventArgs e)
+        {
+            var source = e.OriginalSource as DependencyObject;
+            bool renamed = false;
+            foreach (RoomView v in roomViews.ToArray())
+                if (v.NameEditor != null && !Inside(source, v.NameEditor)) renamed |= v.EndRename(true);
+            if (!renamed || e.ChangedButton != MouseButton.Left) return;
+            // The plan is about to be drawn again, with the new name. A click on another room's name would be lost with
+            // the old picture: take the click, and open that name once the new picture is up.
+            RoomView clicked = roomViews.FirstOrDefault(x => Inside(source, x.NameLabel));
+            if (clicked == null) return;
+            Room next = clicked.Room;
+            e.Handled = true;
+            Dispatcher.BeginInvoke(new Action(delegate
+            {
+                RoomView view = roomViews.FirstOrDefault(y => y.Room == next);
+                if (view != null) view.BeginRename();
+            }), DispatcherPriority.Loaded);
+        }
+
+        static bool Inside(DependencyObject d, DependencyObject parent)
+        {
+            for (; d != null; d = d is Visual ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d))
+                if (d == parent) return true;
+            return false;
+        }
+
+        // for the self-test: a click, and a key, the way the handlers get them
+        static void Click(UIElement on)
+        {
+            foreach (RoutedEvent ev in new[] { UIElement.MouseLeftButtonDownEvent, UIElement.MouseLeftButtonUpEvent })
+                on.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = ev });
+        }
+
+        static void Press(UIElement on, Key key)
+        {
+            on.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(on), Environment.TickCount, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+        }
+
         static void SavePng(FrameworkElement fe, string path)
         {
             int w = (int)fe.ActualWidth, h = (int)fe.ActualHeight;
@@ -4570,14 +5107,14 @@ namespace HaemaPlan
         {
             try
             {
-                if (App.LunchShot)
+                if (App.ShotKind != Gather.None)
                 {
-                    // --lunch: the picture shows everybody at the table
-                    people.ShowLunch(true);
+                    // --lunch, --coffee, --study: the picture shows everybody at the table
+                    people.ShowLunch(true, App.ShotKind);
                     UpdateLayout();
                 }
                 SavePng(root, snapshotPath);
-                if (App.LunchShot)
+                if (App.ShotKind != Gather.None)
                 {
                     people.ShowLunch(false);
                     UpdateLayout();
@@ -4615,6 +5152,134 @@ namespace HaemaPlan
                 d.UpdateLayout();
                 SavePng((FrameworkElement)VisualTreeHelper.GetChild(d, 0), IOPath.Combine(dir, "dialog.png"));
                 d.Close();
+            });
+            step("rename", delegate
+            {
+                UpdateLayout();
+                RoomView rv = roomViews[0];
+                Room room = rv.Room;
+                string old = room.Name, lunchWas = Plan.LunchRoom;
+                var sitter = new Person { Name = "자리", Room = old };
+                Plan.People.Add(sitter);
+                Plan.LunchRoom = old;
+                try
+                {
+                    // the name is what the mouse finds where it is drawn, and a click on it opens a box to type in
+                    Point at = rv.NameLabel.TranslatePoint(new Point(10, rv.NameLabel.ActualHeight / 2), root);
+                    DependencyObject hit = root.InputHitTest(at) as DependencyObject;
+                    while (hit != null && hit != rv.NameLabel) hit = hit is Visual ? VisualTreeHelper.GetParent(hit) : LogicalTreeHelper.GetParent(hit);
+                    if (hit == null) throw new Exception("a click at " + at + " does not land on the room's name");
+                    Click(rv.NameLabel);
+                    if (rv.NameEditor == null || rv.NameEditor.Text != old || rv.NameLabel.IsVisible) throw new Exception("the click did not open a box with the name in it");
+                    UpdateLayout();
+                    SavePng(root, IOPath.Combine(dir, "rename.png"));
+                    rv.NameEditor.Text = "  새 이름  ";
+                    Press(rv.NameEditor, Key.Enter);
+                    if (rv.NameEditor != null || room.Name != "새 이름" || !rv.NameLabel.IsVisible) throw new Exception("Enter did not take the name: '" + room.Name + "'");
+                    if (sitter.Room != "새 이름" || Plan.LunchRoom != "새 이름") throw new Exception("whoever sat there did not follow: '" + sitter.Room + "', lunch in '" + Plan.LunchRoom + "'");
+                    Rebuild();
+                    UpdateLayout();
+                    rv = roomViews[0];
+                    if (rv.Room != room) throw new Exception("the room moved");
+                    // Esc leaves the name alone, and so does an empty box
+                    Click(rv.NameLabel);
+                    rv.NameEditor.Text = "다른 이름";
+                    Press(rv.NameEditor, Key.Escape);
+                    if (rv.NameEditor != null || room.Name != "새 이름") throw new Exception("Esc changed the name to '" + room.Name + "'");
+                    Click(rv.NameLabel);
+                    rv.NameEditor.Text = "   ";
+                    Press(rv.NameEditor, Key.Enter);
+                    if (rv.NameEditor != null || room.Name != "새 이름") throw new Exception("an empty name was taken");
+                    // a click anywhere else keeps what was typed; a click in the box itself is only a click in the box
+                    Click(rv.NameLabel);
+                    rv.NameEditor.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = Mouse.PreviewMouseDownEvent });
+                    if (rv.NameEditor == null) throw new Exception("a click in the box closed it");
+                    rv.NameEditor.Text = "딴 데 누름";
+                    roomViews[1].RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = Mouse.PreviewMouseDownEvent });
+                    if (rv.NameEditor != null || room.Name != "딴 데 누름" || sitter.Room != "딴 데 누름") throw new Exception("a click somewhere else did not keep the name: '" + room.Name + "'");
+                    Rebuild();
+                    UpdateLayout();
+                    rv = roomViews[0];
+                    // a click on another room's name keeps this one and opens that one
+                    Room second = roomViews[1].Room;
+                    Click(rv.NameLabel);
+                    rv.NameEditor.Text = "옆 방 이름 누름";
+                    var onName = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = Mouse.PreviewMouseDownEvent };
+                    roomViews[1].NameLabel.RaiseEvent(onName);
+                    if (rv.NameEditor != null || room.Name != "옆 방 이름 누름" || !onName.Handled) throw new Exception("a click on the next room's name did not keep this one: '" + room.Name + "'");
+                    Dispatcher.Invoke(new Action(delegate { }), DispatcherPriority.ContextIdle);      // the plan is drawn again, then the other name opens
+                    RoomView other = roomViews.FirstOrDefault(x => x.Room == second);
+                    if (other == null || other.NameEditor == null || other.NameEditor.Text != second.Name || roomViews.Count(x => x.NameEditor != null) != 1)
+                        throw new Exception("the next room's name did not open");
+                    Press(other.NameEditor, Key.Escape);
+                    Rebuild();
+                    UpdateLayout();
+                    rv = roomViews[0];
+                    // the box takes the keyboard as it opens, and the keyboard going elsewhere keeps what was typed, too
+                    Click(rv.NameLabel);
+                    bool typing = rv.NameEditor.IsKeyboardFocused;
+                    log.AppendLine("     the box a name is typed in has the keyboard: " + typing + ", with '" + rv.NameEditor.SelectedText + "' selected");
+                    if (typing)
+                    {
+                        rv.NameEditor.Text = "딴 데로 감";
+                        Keyboard.ClearFocus();
+                        if (rv.NameEditor != null || room.Name != "딴 데로 감") throw new Exception("the keyboard going elsewhere did not keep the name: '" + room.Name + "'");
+                        Rebuild();
+                        UpdateLayout();
+                        rv = roomViews[0];
+                    }
+                    else Press(rv.NameEditor, Key.Escape);
+                    if (!NameRoom(room, old) || NameRoom(room, old) || room.Name != old || sitter.Room != old || Plan.LunchRoom != old) throw new Exception("could not change it back");
+                }
+                finally
+                {
+                    Plan.People.Remove(sitter);
+                    Plan.LunchRoom = lunchWas;
+                    people.SetLunch(Plan.Lunch, Plan.LunchRoom);
+                    Rebuild();
+                    UpdateLayout();
+                }
+            });
+            step("names", delegate
+            {
+                var all = new List<Room>();
+                foreach (Row row in Plan.Rows) all.AddRange(row.Rooms);
+                if (all.Count < 2 || all[0].Name == all[1].Name) throw new Exception("needs two rooms with different names");
+                foreach (bool first in new[] { true, false })
+                {
+                    var sheet = new NamesDialog(this, Plan, first);
+                    sheet.Show();
+                    sheet.UpdateLayout();
+                    SavePng((FrameworkElement)VisualTreeHelper.GetChild(sheet, 0), IOPath.Combine(dir, first ? "welcome.png" : "names.png"));
+                    string[] shown = sheet.Read();
+                    sheet.Close();
+                    if (shown.Length != all.Count) throw new Exception(shown.Length + " boxes for " + all.Count + " rooms");
+                    for (int i = 0; i < shown.Length; i++) if (shown[i] != all[i].Name.Trim()) throw new Exception("box " + i + " says '" + shown[i] + "'");
+                }
+                // two rooms swap names: whoever sat in one stays in that room, and the lunch table stays where it was
+                string nameA = all[0].Name, nameB = all[1].Name, lunchWas = Plan.LunchRoom;
+                var sitter = new Person { Name = "자리", Room = nameA };
+                Plan.People.Add(sitter);
+                Plan.LunchRoom = nameB;
+                try
+                {
+                    string[] names = all.Select(x => x.Name).ToArray();
+                    names[0] = nameB;
+                    names[1] = " " + nameA + " ";
+                    if (RenameRooms(all, names) != 2 || all[0].Name != nameB || all[1].Name != nameA) throw new Exception("swap: '" + all[0].Name + "' / '" + all[1].Name + "'");
+                    if (sitter.Room != nameB || Plan.LunchRoom != nameA) throw new Exception("after the swap: sits in '" + sitter.Room + "', lunch in '" + Plan.LunchRoom + "'");
+                    names[0] = nameA;
+                    names[1] = nameB;
+                    if (RenameRooms(all, names) != 2 || sitter.Room != nameA || Plan.LunchRoom != nameB) throw new Exception("swapping back");
+                    names[0] = "";
+                    if (RenameRooms(all, names) != 0 || all[0].Name != nameA) throw new Exception("an empty name must leave the room alone");
+                }
+                finally
+                {
+                    Plan.People.Remove(sitter);
+                    Plan.LunchRoom = lunchWas;
+                    people.SetLunch(Plan.Lunch, Plan.LunchRoom);
+                }
             });
             step("add path", delegate
             {
@@ -4966,10 +5631,182 @@ namespace HaemaPlan
                     Store.FilePath = keep;
                 }
             });
+            step("coffee and study", delegate
+            {
+                // coffee breaks follow from the date: two a day, four on Wednesdays and Thursdays, within office hours and well apart
+                DateTime mon = new DateTime(2026, 1, 5), wed = new DateTime(2026, 1, 7), thu = new DateTime(2026, 1, 8);
+                List<int[]> few = Gather.CoffeeSlots(mon), many = Gather.CoffeeSlots(wed);
+                for (int day = 0; day < 400; day++)
+                {
+                    DateTime date = mon.AddDays(day);
+                    List<int[]> got = Gather.CoffeeSlots(date);
+                    bool often = date.DayOfWeek == DayOfWeek.Wednesday || date.DayOfWeek == DayOfWeek.Thursday;
+                    if (got.Count != (often ? 4 : 2)) throw new Exception(got.Count + " coffee breaks on " + date.ToString("yyyy-MM-dd ddd", CultureInfo.InvariantCulture));
+                    for (int i = 0; i < got.Count; i++)
+                    {
+                        int len = got[i][1] - got[i][0];
+                        if (got[i][0] < 9 * 60 + 30 || got[i][1] > 17 * 60 || len < 8 || len > 12 || (i > 0 && got[i][0] < got[i - 1][1] + 10))
+                            throw new Exception("coffee break " + i + " on " + date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ": " + got[i][0] + " to " + got[i][1]);
+                    }
+                }
+                List<int[]> again = Gather.CoffeeSlots(wed);
+                for (int i = 0; i < 4; i++) if (again[i][0] != many[i][0] || again[i][1] != many[i][1]) throw new Exception("the coffee breaks of one day differ from one look to the next");
+                log.AppendLine("     coffee on Mon 2026-01-05 at " + Gather.CoffeeText(mon, 690, 720) + "; on Wed at " + Gather.CoffeeText(wed, 690, 720) + "; on Thu at " + Gather.CoffeeText(thu, 690, 720));
+                DateTime first = wed.AddMinutes(many[0][0]);
+                if (Gather.At(first.AddMinutes(1), 690, 720, true, true) != Gather.Coffee || Gather.At(first.AddMinutes(-1), 690, 720, true, true) != Gather.None
+                    || Gather.At(first.AddMinutes(1), 690, 720, false, true) != Gather.None) throw new Exception("coffee clock");
+                // lunch comes first, and a break that would run into it is left out
+                if (Gather.At(first.AddMinutes(6), many[0][0] + 5, many[0][0] + 35, true, true) != Gather.Meal
+                    || Gather.At(first.AddMinutes(1), many[0][1] + 5, many[0][1] + 40, true, true) != Gather.None) throw new Exception("coffee next to lunch");
+                // Thursday's lunch hour is the study group
+                if (Gather.At(thu.AddMinutes(700), 690, 720, true, true) != Gather.Study || Gather.At(thu.AddMinutes(700), 690, 720, true, false) != Gather.Meal
+                    || Gather.At(wed.AddMinutes(700), 690, 720, true, true) != Gather.Meal || Gather.At(thu.AddMinutes(700), -1, -1, true, true) != Gather.None) throw new Exception("study clock");
+
+                // the whole thing with four people: to the table, the right things in their hands, talk one at a time, and back to work
+                UpdateLayout();
+                UpdateAxis();
+                CatMap map = cat.Map;
+                if (map == null || !map.Valid) throw new Exception("no map");
+                var folk = new List<Person>
+                {
+                    new Person { Name = "조끼", Outfit = "vest", Glasses = true, Break = "smoke", BreakEvery = 60, BreakFor = 5 },
+                    new Person { Name = "도시락", Outfit = "padding", Hair = "long", Item = "lunchbag", Habit = "wander", Break = "none" },
+                    new Person { Name = "단발", Hair = "bob", Break = "cat,coffee", BreakEvery = 60, BreakFor = 3 },
+                    new Person { Name = "파마", Outfit = "vest", Hair = "perm", Color = "카키", Break = "smoke", BreakEvery = 60, BreakFor = 5 },
+                };
+                var layer = new PeopleLayer { Active = true };
+                layer.SetPeople(folk, 60);
+                layer.SetMap(map);
+                layer.SetLunch("11:30-12:00", "");
+                if (layer.Lunch == null) throw new Exception("no table");
+                Rect world = new Rect(map.OutsideX - 30, map.Plan.Top - 10, map.Plan.Width + 80, map.Plan.Height + 60);
+                var rounds = new[]
+                {
+                    new { Name = "coffee", Day = wed, From = many[0][0], To = many[0][1], Kind = Gather.Coffee, Pose = 7 },
+                    new { Name = "study", Day = thu, From = 690, To = 720, Kind = Gather.Study, Pose = 8 },
+                    new { Name = "lunch", Day = wed, From = 690, To = 720, Kind = Gather.Meal, Pose = 6 },
+                };
+                foreach (var round in rounds)
+                {
+                    DateTime now = round.Day.AddMinutes(round.From - 4), begin = round.Day.AddMinutes(round.From), end = round.Day.AddMinutes(round.To);
+                    double seated = -1, cleared = -1;
+                    int said = 0, atOnce = 0;
+                    var talkers = new HashSet<int>();
+                    var before = new double[layer.Sims.Count];
+                    for (int i = 0; i < (round.To - round.From + 8) * 60 * 20; i++)
+                    {
+                        layer.Tick(0.05, false, now);
+                        int kind = layer.GatherNow(now), at = 0, busy = 0, speaking = 0;
+                        if ((now >= begin && now < end) != (kind == round.Kind) || (kind != round.Kind && kind != Gather.None))
+                            throw new Exception(round.Name + ": the clock says " + kind + " at " + now.ToString("HH:mm:ss", CultureInfo.InvariantCulture));
+                        for (int k = 0; k < layer.Sims.Count; k++)
+                        {
+                            PersonSim x = layer.Sims[k];
+                            if (double.IsNaN(x.Pos.X) || double.IsNaN(x.Pos.Y) || !world.Contains(x.Pos)) throw new Exception(x.Who.Name + " lost at step " + i + ": " + x.Pos);
+                            if (x.AtTable)
+                            {
+                                at++;
+                                if (x.Pose != round.Pose) throw new Exception(round.Name + ": " + x.Who.Name + " sits there in pose " + x.Pose);
+                                if (x.SayT > 0) speaking++;
+                                if (seated >= 0 && x.SayT > before[k] + 1) { said++; talkers.Add(k); }
+                            }
+                            if (x.AtLunch) busy++;
+                            before[k] = x.SayT;
+                        }
+                        if (seated >= 0 && speaking > 1) atOnce++;
+                        now = now.AddSeconds(0.05);
+                        if (seated < 0 && at == layer.Sims.Count) seated = (now - begin).TotalSeconds;
+                        if (cleared < 0 && now > end && busy == 0) cleared = (now - end).TotalSeconds;
+                    }
+                    log.AppendLine("     " + round.Name + ": all four seated after " + (int)seated + " s, all up " + (int)cleared + " s after the end, " + said + " things said by " + talkers.Count
+                        + " of them, two talking at once for " + (atOnce / 20) + " s");
+                    if (seated < 0 || seated > 240) throw new Exception(round.Name + ": not everybody sat down: " + seated);
+                    if (cleared < 0 || cleared > 10) throw new Exception(round.Name + ": still at the table " + cleared + " s after the end");
+                    if (round.Kind != Gather.Meal && (said < 8 || talkers.Count < layer.Sims.Count)) throw new Exception(round.Name + ": hardly any talk: " + said + " by " + talkers.Count);
+                    if (layer.Sims.Any(x => x.AtLunch || x.AtTable)) throw new Exception(round.Name + ": somebody stayed");
+                }
+
+                // the pictures: the people of this plan over coffee, and at the study group
+                if (people.Sims.Count > 0)
+                {
+                    people.ShowLunch(true, Gather.Coffee);
+                    if (people.Lunch == null || people.Sims.Any(x => x.Pose != 7)) throw new Exception("coffee picture");
+                    UpdateLayout();
+                    SavePng(root, IOPath.Combine(dir, "coffee.png"));
+                    people.ShowLunch(true, Gather.Study);
+                    if (people.Sims.Any(x => x.Pose != 8)) throw new Exception("study picture");
+                    UpdateLayout();
+                    SavePng(root, IOPath.Combine(dir, "study.png"));
+                    people.ShowLunch(false);
+                    UpdateLayout();
+                    if (people.Sims.Any(x => x.AtTable)) throw new Exception("did not get up");
+                }
+                // the menu: both can be switched off and on there, and looked at right away
+                ShowMainMenu();
+                ContextMenu menu = lastMenu;
+                menu.IsOpen = false;
+                Func<ItemCollection, string, MenuItem> find = null;
+                find = delegate(ItemCollection items, string begins)
+                {
+                    foreach (object o in items)
+                    {
+                        MenuItem mi = o as MenuItem;
+                        if (mi == null) continue;
+                        if ((mi.Header as string ?? "").StartsWith(begins)) return mi;
+                        MenuItem inner = find(mi.Items, begins);
+                        if (inner != null) return inner;
+                    }
+                    return null;
+                };
+                string[] entries = { "방 이름 한꺼번에", "목요일 점심시간에는", "지금 스터디해 보기", "가끔 모여서 커피타임", "지금 커피타임 갖기" };
+                foreach (string begins in entries) if (find(menu.Items, begins) == null) throw new Exception("the menu has no entry that begins with '" + begins + "'");
+                bool coffee0 = Plan.Coffee, study0 = Plan.Study;
+                for (int turn = 0; turn < 2; turn++)
+                {
+                    find(menu.Items, "가끔 모여서 커피타임").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    find(menu.Items, "목요일 점심시간에는").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    bool flipped = turn == 0;
+                    if (Plan.Coffee != (coffee0 ^ flipped) || Plan.Study != (study0 ^ flipped) || people.CoffeeOn != Plan.Coffee || people.StudyOn != Plan.Study)
+                        throw new Exception("the menu did not switch them (turn " + turn + "): coffee " + Plan.Coffee + ", study " + Plan.Study);
+                }
+                if (people.Sims.Count > 0 && people.Lunch != null)
+                {
+                    find(menu.Items, "지금 커피타임 갖기").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    if (people.GatherNow(DateTime.Now) != Gather.Coffee) throw new Exception("'coffee now' from the menu");
+                    find(menu.Items, "지금 스터디해 보기").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    if (people.GatherNow(DateTime.Now) != Gather.Study) throw new Exception("'study now' from the menu");
+                    people.Force(Gather.Meal, -1);
+                }
+                string keep = Store.FilePath;
+                bool coffeeWas = Plan.Coffee, studyWas = Plan.Study;
+                try
+                {
+                    Store.FilePath = IOPath.Combine(dir, "gather.json");
+                    Plan.Coffee = false;
+                    Plan.Study = false;
+                    Store.Save(Plan);
+                    Plan q = Store.Load();
+                    if (q.Coffee || q.Study) throw new Exception("round trip (off)");
+                    Plan.Coffee = true;
+                    Store.Save(Plan);
+                    q = Store.Load();
+                    if (!q.Coffee || q.Study) throw new Exception("round trip (coffee on)");
+                    if (!Store.Parse("{ }").Coffee || !Store.Parse("{ }").Study) throw new Exception("both are on unless the file says otherwise");
+                }
+                finally
+                {
+                    Plan.Coffee = coffeeWas;
+                    Plan.Study = studyWas;
+                    Store.FilePath = keep;
+                }
+            });
             step("starter", delegate
             {
                 Plan g = Store.Generic();
                 if (g.People.Count < 3 || g.Lunch.Length == 0 || !g.TodoShown || g.Rows.Count != 2) throw new Exception("first-run plan: " + g.People.Count + " people, lunch '" + g.Lunch + "'");
+                if (g.Rows.Sum(x => x.Rooms.Count) != 4 || g.Rows.Any(x => x.Rooms.Count != 2)) throw new Exception("the first-run plan has four rooms, two and two");
+                foreach (Person w in g.People) if (!g.Rows.Any(x => x.Rooms.Any(y => y.Name == w.Room))) throw new Exception(w.Name + " sits in a room that is not there: " + w.Room);
+                if (!g.Coffee || !g.Study) throw new Exception("coffee and the study group are on to begin with");
                 Plan st = Store.FromStarter("{ \"title\": \"팀\", \"lunch\": \"11:30-12:00\", \"todoShown\": true, \"window\": { \"left\": 50, \"top\": 60, \"hidden\": true }, \"people\": [ { \"name\": \"가\" } ], "
                     + "\"rows\": [ { \"rooms\": [ { \"name\": \"공용\", \"items\": [ { \"name\": \"자료\", \"path\": \"\\\\\\\\10.0.0.1\\\\share\" }, { \"name\": \"문서\", \"path\": \"{documents}\" } ] } ] } ] }");
                 if (st == null || st.Title != "팀" || st.Lunch != "11:30-12:00" || !st.TodoShown || st.People.Count != 1 || !double.IsNaN(st.Left) || st.Hidden) throw new Exception("the starting plan was not taken over");
@@ -5094,6 +5931,7 @@ namespace HaemaPlan
 
         void OnKey(object s, KeyEventArgs e)
         {
+            if (roomViews.Any(v => v.NameEditor != null && v.NameEditor.IsKeyboardFocusWithin)) return;       // a room's name is being typed: the keys are for that box
             if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control) { search.Focus(); search.SelectAll(); e.Handled = true; }
             else if (e.Key == Key.Escape && search.Text.Length > 0) { search.Clear(); e.Handled = true; }
             else if (e.Key == Key.Enter && search.IsKeyboardFocused && search.Text.Trim().Length > 0)
@@ -5279,9 +6117,7 @@ namespace HaemaPlan
             m.Items.Add(MI("방 이름 바꾸기…", delegate
             {
                 string[] res = FormDialog.Ask(this, "방 이름 바꾸기", new[] { "방 이름" }, new[] { room.Name }, -1);
-                if (res == null || res[0].Length == 0) return;
-                room.Name = res[0];
-                Commit();
+                if (res != null) NameRoom(room, res[0]);
             }));
             var color = new MenuItem { Header = "바닥 색" };
             foreach (Tone t in Tone.All)
@@ -5346,6 +6182,7 @@ namespace HaemaPlan
             var m = new ContextMenu();
             m.Items.Add(MI("방 추가…", delegate { AddRoomAtEnd(); }));
             m.Items.Add(MI("평면 구성 바꾸기…  ·  방 " + LayoutDialog.MinRooms + "~" + LayoutDialog.MaxRooms + "개", delegate { ChangeLayout(); }));
+            m.Items.Add(MI("방 이름 한꺼번에 바꾸기…", delegate { NameRooms(false); }));
             m.Items.Add(MI("즐겨찾기 폴더 가져오기 (새 방)", delegate { ImportQuickAccess(); }));
             m.Items.Add(MI("평면도 이름 바꾸기…", delegate { RenamePlan(); }));
             m.Items.Add(new Separator());
@@ -5399,6 +6236,32 @@ namespace HaemaPlan
             MenuItem eatNow = MI("지금 모여서 먹어 보기 (1분)", delegate { people.ForceLunch(1); SetStatus("다 같이 식탁으로 모여요  ·  1분 뒤에 자리로 돌아가요"); });
             eatNow.IsEnabled = Plan.People.Count > 0;
             ppl.Items.Add(eatNow);
+            MenuItem study = MI("목요일 점심시간에는 밥 대신 스터디", delegate
+            {
+                Plan.Study = !Plan.Study;
+                people.StudyOn = Plan.Study;
+                Save();
+                SetStatus(!Plan.Study ? "목요일에도 점심을 먹어요"
+                    : hasLunch ? "목요일 " + LunchSpot.TimeText(lunchA) + "~" + LunchSpot.TimeText(lunchB) + " 에는 다 같이 모여서 스터디를 해요" : "점심 먹는 시간을 정해 두면 목요일 그 시간에 스터디를 해요");
+            });
+            study.IsChecked = Plan.Study;
+            ppl.Items.Add(study);
+            MenuItem studyNow = MI("지금 스터디해 보기 (1분)", delegate { people.Force(Gather.Study, 1); SetStatus("다 같이 책을 들고 모여요  ·  1분 뒤에 자리로 돌아가요"); });
+            studyNow.IsEnabled = Plan.People.Count > 0;
+            ppl.Items.Add(studyNow);
+            string coffeeToday = Gather.CoffeeText(DateTime.Now, hasLunch ? lunchA : -1, hasLunch ? lunchB : -1);
+            MenuItem coffee = MI("가끔 모여서 커피타임 (수·목에는 더 자주)" + (Plan.Coffee && coffeeToday.Length > 0 ? "  ·  오늘 " + coffeeToday : ""), delegate
+            {
+                Plan.Coffee = !Plan.Coffee;
+                people.CoffeeOn = Plan.Coffee;
+                Save();
+                SetStatus(Plan.Coffee ? "하루에 두 번쯤, 수·목요일에는 네 번쯤 모여서 커피를 마시며 얘기해요" : "이제 커피타임에 모이지 않아요");
+            });
+            coffee.IsChecked = Plan.Coffee;
+            ppl.Items.Add(coffee);
+            MenuItem coffeeNow = MI("지금 커피타임 갖기 (1분)", delegate { people.Force(Gather.Coffee, 1); SetStatus("다 같이 모여서 커피를 마시며 얘기해요  ·  1분 뒤에 자리로 돌아가요"); });
+            coffeeNow.IsEnabled = Plan.People.Count > 0;
+            ppl.Items.Add(coffeeNow);
             ppl.Items.Add(new Separator());
             MenuItem addPerson = MI("새 동료 추가…", delegate { EditPerson(null); });
             addPerson.IsEnabled = Plan.People.Count < 6;
@@ -5511,7 +6374,7 @@ namespace HaemaPlan
             if (d.ShowDialog() != true || d.Result == null) return;
             int before = all.Count, diff = ApplyLayout(d.Result);
             string shape = string.Join(" + ", d.Result);
-            SetStatus(diff > 0 ? "빈 방 " + diff + "개를 더해 " + shape + " 모양으로 바꿨어요  ·  방 이름은 우클릭으로 바꿀 수 있어요"
+            SetStatus(diff > 0 ? "빈 방 " + diff + "개를 더해 " + shape + " 모양으로 바꿨어요  ·  방 이름을 누르면 바꿀 수 있어요"
                 : diff < 0 ? "방을 " + (before + diff) + "개(" + shape + ")로 줄였어요  ·  없어진 방의 바로가기는 마지막 방으로 옮겼어요"
                 : "방 배치를 " + shape + " 모양으로 바꿨어요");
             Commit();
@@ -5717,9 +6580,12 @@ namespace HaemaPlan
             if (App.Updated) SetStatus("새 버전(" + Updater.Text(Updater.Current) + ")으로 업데이트했어요");
             if (Plan.Hidden) Plan.Hidden = false;
             // keep what a first run starts with (a team's starting plan above all), even if nothing is changed in it
+            bool welcome = firstRun && !App.Quiet;
             if (firstRun) { firstRun = false; Save(); }
             if (Plan.Pinned && !App.Quiet) Dispatcher.BeginInvoke(new Action(BringToFront), DispatcherPriority.ApplicationIdle);
             Dispatcher.BeginInvoke(new Action(delegate { calmStart = false; }), DispatcherPriority.ApplicationIdle);
+            // the rooms a first run starts with are only a suggestion: ask what they should be called
+            if (welcome) Dispatcher.BeginInvoke(new Action(delegate { NameRooms(true); }), DispatcherPriority.ApplicationIdle);
         }
 
         // ---------------------------------------------------------- staying on in the background
@@ -5811,7 +6677,7 @@ namespace HaemaPlan
                     return;
                 }
                 Plan.Lunch = LunchSpot.TimeText(a) + "-" + LunchSpot.TimeText(b);
-                msg = LunchSpot.TimeText(a) + "~" + LunchSpot.TimeText(b) + " 에 다 같이 모여서 점심을 먹어요";
+                msg = LunchSpot.TimeText(a) + "~" + LunchSpot.TimeText(b) + " 에 다 같이 모여서 점심을 먹어요" + (Plan.Study ? " (목요일에는 스터디)" : "");
             }
             if (room.Length > 0 && !Plan.Rows.Any(r => r.Rooms.Any(x => string.Equals(x.Name.Trim(), room, StringComparison.OrdinalIgnoreCase))))
             {
@@ -6109,7 +6975,8 @@ namespace HaemaPlan
   </Style>
 </ResourceDictionary>";
 
-        public static bool SelfTest, LunchShot;
+        public static bool SelfTest;
+        public static int ShotKind = Gather.None;
         public static string ProbePath, PlanArg;
         public static bool Quiet, Updated, UpdateNow;
         public static int ProbeDelay = 900;
@@ -6127,7 +6994,9 @@ namespace HaemaPlan
                 if (args[i] == "--snapshot" && i + 1 < args.Length) snap = args[++i];
                 else if (args[i] == "--icon" && i + 1 < args.Length) icon = args[++i];
                 else if (args[i] == "--selftest") SelfTest = true;
-                else if (args[i] == "--lunch") LunchShot = true;
+                else if (args[i] == "--lunch") ShotKind = Gather.Meal;
+                else if (args[i] == "--coffee") ShotKind = Gather.Coffee;
+                else if (args[i] == "--study") ShotKind = Gather.Study;
                 else if (args[i] == "--probe" && i + 1 < args.Length) ProbePath = args[++i];
                 else if (args[i] == "--plan" && i + 1 < args.Length) { PlanArg = IOPath.GetFullPath(args[++i]); Store.FilePath = PlanArg; }
                 else if (args[i] == "--quiet") Quiet = true;

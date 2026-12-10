@@ -6,6 +6,8 @@
   "autoStart": false,
   "lunch": "12:00-13:00",
   "lunchRoom": "",
+  "coffeeTime": true,
+  "thursdayStudy": true,
   "people": [
     {
       "name": "김대리",
