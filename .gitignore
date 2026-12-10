@@ -1,0 +1,17 @@
+# your own floor plan: server addresses, folder names, people. Never commit it.
+plan.json
+plan.json.*
+*.broken
+
+# built files
+*.exe
+*.old
+*.new
+*.tmp
+Version.g.cs
+
+# leftovers
+error.log
+*.bak
+preview.png
+/out/

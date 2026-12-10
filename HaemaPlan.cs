@@ -1,0 +1,5786 @@
+// HaemaPlan - a floor-plan style folder launcher (WPF, .NET Framework 4.x, C# 5)
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Markup;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Shell;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using IOPath = System.IO.Path;
+
+[assembly: System.Reflection.AssemblyTitle("HaemaPlan")]
+[assembly: System.Reflection.AssemblyProduct("HaemaPlan floor plan launcher")]
+
+namespace HaemaPlan
+{
+    // ------------------------------------------------------------------ model
+    class Item { public string Name = ""; public string Path = ""; }
+
+    class Room
+    {
+        public string Name = "새 방";
+        public string Color = "peach";
+        public string Decor = "desk";
+        public double Width = 1.0;
+        public List<Item> Items = new List<Item>();
+    }
+
+    // a coworker who walks around the plan
+    class Person
+    {
+        public string Name = "동료", Room = "", Hair = "short", Outfit = "shirt", Color = "", Item = "", Habit = "desk", Break = "coffee";
+        public bool Glasses;
+        public double BreakEvery = 60, BreakFor = 5;      // minutes
+    }
+
+    // one line of the checklist
+    class Todo { public string Text = ""; public bool Done; }
+
+    class Row
+    {
+        public double Height = 1.0;
+        public List<Room> Rooms = new List<Room>();
+    }
+
+    class Plan
+    {
+        public string Title = "서버 평면도";
+        public double Left = double.NaN, Top = double.NaN, Width = 1260, Height = 840;
+        public bool Pinned, Maximized, Cat = true, AutoUpdate = true;
+        public double Opacity = 1.0;
+        public bool Background = true, AutoStart;
+        public string Lunch = "", LunchRoom = "";       // "11:30-12:00": everybody eats together then; the room is chosen when empty
+        public List<Person> People = new List<Person>();
+        public List<Todo> Todo = new List<Todo>();
+        public bool TodoShown;
+        public List<Row> Rows = new List<Row>();
+    }
+
+    // ------------------------------------------------------------------ storage
+    static class Store
+    {
+        public static string FilePath;
+
+        static object Get(IDictionary<string, object> d, string k)
+        {
+            object v;
+            return d != null && d.TryGetValue(k, out v) ? v : null;
+        }
+        static string S(IDictionary<string, object> d, string k, string def)
+        {
+            object v = Get(d, k);
+            return v == null ? def : Convert.ToString(v, CultureInfo.InvariantCulture);
+        }
+        static double N(IDictionary<string, object> d, string k, double def)
+        {
+            object v = Get(d, k);
+            if (v == null) return def;
+            try { return Convert.ToDouble(v, CultureInfo.InvariantCulture); } catch { return def; }
+        }
+        static bool B(IDictionary<string, object> d, string k, bool def)
+        {
+            object v = Get(d, k);
+            return v is bool ? (bool)v : def;
+        }
+        static IEnumerable<object> A(IDictionary<string, object> d, string k)
+        {
+            object v = Get(d, k);
+            var e = v as IEnumerable;
+            if (e == null || v is string) return new object[0];
+            return e.Cast<object>();
+        }
+        public static double Clamp(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+        public static Plan Load()
+        {
+            if (!File.Exists(FilePath)) return null;
+            string text = File.ReadAllText(FilePath, Encoding.UTF8);
+            var ser = new JavaScriptSerializer();
+            ser.MaxJsonLength = int.MaxValue;
+            var root = ser.DeserializeObject(text) as IDictionary<string, object>;
+            if (root == null) return null;
+            var p = new Plan();
+            p.Title = S(root, "title", p.Title);
+            p.Cat = B(root, "cat", true);
+            p.AutoUpdate = B(root, "autoUpdate", true);
+            p.Background = B(root, "background", true);
+            p.AutoStart = B(root, "autoStart", false);
+            p.Lunch = S(root, "lunch", "").Trim();
+            p.LunchRoom = S(root, "lunchRoom", "").Trim();
+            foreach (object po in A(root, "people"))
+            {
+                var pd = po as IDictionary<string, object>;
+                if (pd == null || p.People.Count >= 6) continue;
+                var who = new Person();
+                who.Name = S(pd, "name", who.Name);
+                who.Room = S(pd, "room", "");
+                who.Hair = S(pd, "hair", who.Hair);
+                who.Glasses = B(pd, "glasses", false);
+                who.Outfit = S(pd, "outfit", who.Outfit);
+                who.Color = S(pd, "color", "");
+                who.Item = S(pd, "item", "");
+                who.Habit = S(pd, "habit", who.Habit);
+                who.Break = S(pd, "break", who.Break);
+                who.BreakEvery = Clamp(N(pd, "breakEvery", 60), 1, 1440);
+                who.BreakFor = Clamp(N(pd, "breakFor", 5), 0.2, 600);
+                p.People.Add(who);
+            }
+            p.TodoShown = B(root, "todoShown", false);
+            foreach (object to in A(root, "todo"))
+            {
+                var td = to as IDictionary<string, object>;
+                if (td == null || p.Todo.Count >= 200) continue;
+                string what = S(td, "text", "").Trim();
+                if (what.Length > 0) p.Todo.Add(new Todo { Text = what, Done = B(td, "done", false) });
+            }
+            var win = Get(root, "window") as IDictionary<string, object>;
+            if (win != null)
+            {
+                p.Left = N(win, "left", double.NaN);
+                p.Top = N(win, "top", double.NaN);
+                p.Width = Clamp(N(win, "width", p.Width), 760, 6000);
+                p.Height = Clamp(N(win, "height", p.Height), 480, 4000);
+                p.Pinned = B(win, "pinned", false);
+                p.Maximized = B(win, "maximized", false);
+                p.Opacity = Clamp(N(win, "opacity", 1), 0.3, 1);
+            }
+            foreach (object ro in A(root, "rows"))
+            {
+                var rd = ro as IDictionary<string, object>;
+                if (rd == null) continue;
+                var row = new Row();
+                row.Height = Clamp(N(rd, "height", 1), 0.4, 4);
+                foreach (object mo in A(rd, "rooms"))
+                {
+                    var md = mo as IDictionary<string, object>;
+                    if (md == null) continue;
+                    var room = new Room();
+                    room.Name = S(md, "name", room.Name);
+                    room.Color = S(md, "color", room.Color);
+                    room.Decor = S(md, "decor", room.Decor);
+                    room.Width = Clamp(N(md, "width", 1), 0.4, 4);
+                    foreach (object io in A(md, "items"))
+                    {
+                        var idd = io as IDictionary<string, object>;
+                        if (idd == null) continue;
+                        string path = S(idd, "path", "");
+                        if (path.Length == 0) continue;
+                        room.Items.Add(new Item { Name = S(idd, "name", PathInfo.DefaultName(path)), Path = path });
+                    }
+                    row.Rooms.Add(room);
+                }
+                if (row.Rooms.Count > 0) p.Rows.Add(row);
+            }
+            return p;
+        }
+
+        static string Q(string s)
+        {
+            var sb = new StringBuilder("\"");
+            foreach (char c in s ?? "")
+            {
+                switch (c)
+                {
+                    case '"': sb.Append("\\\""); break;
+                    case '\\': sb.Append("\\\\"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default:
+                        if (c < 0x20) sb.Append("\\u").Append(((int)c).ToString("x4"));
+                        else sb.Append(c);
+                        break;
+                }
+            }
+            return sb.Append('"').ToString();
+        }
+        static string Num(double v)
+        {
+            if (double.IsNaN(v) || double.IsInfinity(v)) return "null";
+            return Math.Round(v, 2).ToString("0.##", CultureInfo.InvariantCulture);
+        }
+
+        public static void Save(Plan p)
+        {
+            var sb = new StringBuilder();
+            sb.Append("{\n");
+            sb.Append("  \"title\": ").Append(Q(p.Title)).Append(",\n");
+            sb.Append("  \"cat\": ").Append(p.Cat ? "true" : "false").Append(",\n");
+            sb.Append("  \"autoUpdate\": ").Append(p.AutoUpdate ? "true" : "false").Append(",\n");
+            sb.Append("  \"background\": ").Append(p.Background ? "true" : "false").Append(",\n");
+            sb.Append("  \"autoStart\": ").Append(p.AutoStart ? "true" : "false").Append(",\n");
+            sb.Append("  \"lunch\": ").Append(Q(p.Lunch)).Append(",\n");
+            sb.Append("  \"lunchRoom\": ").Append(Q(p.LunchRoom)).Append(",\n");
+            sb.Append("  \"people\": [");
+            for (int i = 0; i < p.People.Count; i++)
+            {
+                Person w = p.People[i];
+                sb.Append("\n    { \"name\": ").Append(Q(w.Name)).Append(", \"room\": ").Append(Q(w.Room))
+                  .Append(", \"hair\": ").Append(Q(w.Hair)).Append(", \"glasses\": ").Append(w.Glasses ? "true" : "false")
+                  .Append(", \"outfit\": ").Append(Q(w.Outfit)).Append(", \"color\": ").Append(Q(w.Color))
+                  .Append(", \"item\": ").Append(Q(w.Item)).Append(", \"habit\": ").Append(Q(w.Habit))
+                  .Append(", \"break\": ").Append(Q(w.Break)).Append(", \"breakEvery\": ").Append(Num(w.BreakEvery))
+                  .Append(", \"breakFor\": ").Append(Num(w.BreakFor)).Append(" }");
+                if (i < p.People.Count - 1) sb.Append(",");
+            }
+            sb.Append(p.People.Count > 0 ? "\n  ],\n" : "],\n");
+            sb.Append("  \"todoShown\": ").Append(p.TodoShown ? "true" : "false").Append(",\n");
+            sb.Append("  \"todo\": [");
+            for (int i = 0; i < p.Todo.Count; i++)
+            {
+                sb.Append("\n    { \"text\": ").Append(Q(p.Todo[i].Text)).Append(", \"done\": ").Append(p.Todo[i].Done ? "true" : "false").Append(" }");
+                if (i < p.Todo.Count - 1) sb.Append(",");
+            }
+            sb.Append(p.Todo.Count > 0 ? "\n  ],\n" : "],\n");
+            sb.Append("  \"window\": { \"left\": ").Append(Num(p.Left)).Append(", \"top\": ").Append(Num(p.Top))
+              .Append(", \"width\": ").Append(Num(p.Width)).Append(", \"height\": ").Append(Num(p.Height))
+              .Append(", \"pinned\": ").Append(p.Pinned ? "true" : "false")
+              .Append(", \"maximized\": ").Append(p.Maximized ? "true" : "false")
+              .Append(", \"opacity\": ").Append(Num(p.Opacity)).Append(" },\n");
+            sb.Append("  \"rows\": [\n");
+            for (int r = 0; r < p.Rows.Count; r++)
+            {
+                Row row = p.Rows[r];
+                sb.Append("    {\n      \"height\": ").Append(Num(row.Height)).Append(",\n      \"rooms\": [\n");
+                for (int m = 0; m < row.Rooms.Count; m++)
+                {
+                    Room room = row.Rooms[m];
+                    sb.Append("        {\n");
+                    sb.Append("          \"name\": ").Append(Q(room.Name)).Append(",\n");
+                    sb.Append("          \"color\": ").Append(Q(room.Color)).Append(",\n");
+                    sb.Append("          \"decor\": ").Append(Q(room.Decor)).Append(",\n");
+                    sb.Append("          \"width\": ").Append(Num(room.Width)).Append(",\n");
+                    sb.Append("          \"items\": [");
+                    for (int i = 0; i < room.Items.Count; i++)
+                    {
+                        sb.Append("\n            { \"name\": ").Append(Q(room.Items[i].Name)).Append(", \"path\": ").Append(Q(room.Items[i].Path)).Append(" }");
+                        if (i < room.Items.Count - 1) sb.Append(",");
+                    }
+                    sb.Append(room.Items.Count > 0 ? "\n          ]\n" : "]\n");
+                    sb.Append("        }").Append(m < row.Rooms.Count - 1 ? "," : "").Append("\n");
+                }
+                sb.Append("      ]\n    }").Append(r < p.Rows.Count - 1 ? "," : "").Append("\n");
+            }
+            sb.Append("  ]\n}\n");
+            string tmp = FilePath + ".tmp";
+            File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
+            if (File.Exists(FilePath)) File.Replace(tmp, FilePath, null);
+            else File.Move(tmp, FilePath);
+        }
+
+        // what a first run looks like: a few empty rooms, and the user's own folders in "내 방"
+        public static Plan Default()
+        {
+            var p = new Plan();
+            var r0 = new Row { Height = 1.15 };
+            r0.Rooms.Add(new Room { Name = "프로젝트실", Color = "peach", Decor = "table", Width = 1.5 });
+            r0.Rooms.Add(new Room { Name = "팀 사무실", Color = "sky", Decor = "desk", Width = 1.2 });
+            var r1 = new Row { Height = 1.0 };
+            r1.Rooms.Add(new Room { Name = "자료실", Color = "mint", Decor = "shelf", Width = 1.2 });
+            r1.Rooms.Add(new Room { Name = "공유 라운지", Color = "lavender", Decor = "sofa", Width = 1.0 });
+            var mine = new Room { Name = "내 방", Color = "rose", Decor = "bed", Width = 1.0 };
+            AddKnown(mine, "바탕화면", Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
+            AddKnown(mine, "문서", Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
+            AddKnown(mine, "다운로드", IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"));
+            r1.Rooms.Add(mine);
+            p.Rows.Add(r0);
+            p.Rows.Add(r1);
+            return p;
+        }
+
+        static void AddKnown(Room room, string name, string path)
+        {
+            try { if (!string.IsNullOrEmpty(path) && Directory.Exists(path)) room.Items.Add(new Item { Name = name, Path = path }); }
+            catch { }
+        }
+    }
+
+    // ------------------------------------------------------------------ look
+    class Tone
+    {
+        public string Key, Label;
+        public Color Floor, Accent, Deep;
+        public Tone(string key, string label, uint floor, uint accent, uint deep)
+        {
+            Key = key; Label = label; Floor = Ui.C(floor); Accent = Ui.C(accent); Deep = Ui.C(deep);
+        }
+        public static readonly Tone[] All =
+        {
+            new Tone("peach", "살구", 0xFFE8DC, 0xF08F6B, 0xB4583A),
+            new Tone("sky", "하늘", 0xDDEEFB, 0x5AA3DC, 0x2F6EA3),
+            new Tone("mint", "민트", 0xDDF3E9, 0x4FB592, 0x2C7D62),
+            new Tone("butter", "버터", 0xFFF2C6, 0xE0AE2C, 0x9A7410),
+            new Tone("lavender", "라벤더", 0xE9E5FB, 0x8E7FDB, 0x5B4BAE),
+            new Tone("rose", "로즈", 0xFCE3EB, 0xE0759A, 0xA9446A),
+            new Tone("sage", "세이지", 0xE7F0DA, 0x86AC56, 0x56772F),
+            new Tone("sand", "모래", 0xF1EADF, 0xB59B7A, 0x7C6648)
+        };
+        public static Tone Of(string key)
+        {
+            foreach (Tone t in All) if (t.Key == key) return t;
+            return All[0];
+        }
+        public static Tone Unused(ICollection<string> used, int fallback)
+        {
+            foreach (Tone t in All) if (!used.Contains(t.Key)) return t;
+            return All[Math.Abs(fallback) % All.Length];
+        }
+    }
+
+    static class Ui
+    {
+        public static Color C(uint rgb) { return Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb); }
+        public static Color A(Color c, byte a) { return Color.FromArgb(a, c.R, c.G, c.B); }
+        public static SolidColorBrush B(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
+        public static Pen P(Color c, double t) { var p = new Pen(B(c), t); p.Freeze(); return p; }
+
+        public static readonly Color Wall = C(0x4A4440), Ink = C(0x3A3531), Sub = C(0x968E85),
+            Paper = C(0xFBF7F0), HallFloor = C(0xF4EFE7), Line = C(0xDDD4C7);
+        public static readonly FontFamily Body = new FontFamily("Malgun Gothic, Segoe UI");
+        public static readonly FontFamily Head = new FontFamily("NanumSquare, Malgun Gothic, Segoe UI");
+        public static readonly FontFamily Icons = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
+
+        public static FormattedText Text(string s, FontFamily f, double size, FontWeight w, Brush b)
+        {
+            return new FormattedText(s, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
+                new Typeface(f, FontStyles.Normal, w, FontStretches.Normal), size, b, 1.0);
+        }
+        public static void R(DrawingContext dc, Brush b, Pen p, double x, double y, double w, double h, double r)
+        {
+            dc.DrawRoundedRectangle(b, p, new Rect(x, y, w, h), r, r);
+        }
+        public static void Arc(DrawingContext dc, Pen pen, Point from, Point to, double radius, bool clockwise)
+        {
+            var g = new StreamGeometry();
+            using (var c = g.Open())
+            {
+                c.BeginFigure(from, false, false);
+                c.ArcTo(to, new Size(radius, radius), 0, false, clockwise ? SweepDirection.Clockwise : SweepDirection.Counterclockwise, true, false);
+            }
+            g.Freeze();
+            dc.DrawGeometry(null, pen, g);
+        }
+        // architectural window symbol across a wall segment
+        public static void WindowMark(DrawingContext dc, Rect r, bool horizontal)
+        {
+            dc.DrawRectangle(B(C(0xF7FBFF)), null, r);
+            Pen p = P(Wall, 1);
+            if (horizontal)
+            {
+                dc.DrawLine(p, new Point(r.Left, r.Top + 0.5), new Point(r.Right, r.Top + 0.5));
+                dc.DrawLine(p, new Point(r.Left, r.Bottom - 0.5), new Point(r.Right, r.Bottom - 0.5));
+                dc.DrawLine(p, new Point(r.Left, Math.Floor(r.Top + r.Height / 2) + 0.5), new Point(r.Right, Math.Floor(r.Top + r.Height / 2) + 0.5));
+            }
+            else
+            {
+                dc.DrawLine(p, new Point(r.Left + 0.5, r.Top), new Point(r.Left + 0.5, r.Bottom));
+                dc.DrawLine(p, new Point(r.Right - 0.5, r.Top), new Point(r.Right - 0.5, r.Bottom));
+                dc.DrawLine(p, new Point(Math.Floor(r.Left + r.Width / 2) + 0.5, r.Top), new Point(Math.Floor(r.Left + r.Width / 2) + 0.5, r.Bottom));
+            }
+        }
+    }
+
+    static class PathInfo
+    {
+        static bool IsUrl(string p)
+        {
+            return p.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || p.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+        }
+        static string[] Seg(string s) { return s.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries); }
+
+        // 0 = folder, 1 = server/share/drive root, 2 = web link
+        public static int Kind(string p)
+        {
+            if (string.IsNullOrEmpty(p)) return 0;
+            if (IsUrl(p)) return 2;
+            if (p.StartsWith(@"\\")) return Seg(p.Substring(2)).Length <= 2 ? 1 : 0;
+            if (p.Length >= 2 && p[1] == ':') return Seg(p.Substring(2)).Length == 0 ? 1 : 0;
+            return 0;
+        }
+        public static string Hint(string p)
+        {
+            if (string.IsNullOrEmpty(p)) return "";
+            if (IsUrl(p)) { try { return new Uri(p).Host; } catch { return p; } }
+            if (p.StartsWith(@"\\"))
+            {
+                string[] seg = Seg(p.Substring(2));
+                if (seg.Length == 0) return p;
+                var sb = new StringBuilder(seg[0]);
+                for (int i = 1; i < seg.Length - 1; i++) sb.Append(" › ").Append(seg[i]);
+                return sb.ToString();
+            }
+            if (p.Length >= 2 && p[1] == ':')
+            {
+                string[] seg = Seg(p.Substring(2));
+                var sb = new StringBuilder(p.Substring(0, 2).ToUpperInvariant());
+                if (seg.Length <= 1) return sb.Append(" 드라이브").ToString();
+                for (int i = 0; i < seg.Length - 1; i++) sb.Append(" › ").Append(seg[i]);
+                return sb.ToString();
+            }
+            return p;
+        }
+        public static string DefaultName(string p)
+        {
+            if (string.IsNullOrEmpty(p)) return "";
+            if (IsUrl(p)) { try { return new Uri(p).Host; } catch { return p; } }
+            string t = p.TrimEnd('\\', '/');
+            int i = Math.Max(t.LastIndexOf('\\'), t.LastIndexOf('/'));
+            string n = i >= 0 ? t.Substring(i + 1) : t;
+            return n.Length == 0 ? t : n;
+        }
+        public static bool LooksLikePath(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return false;
+            return s.StartsWith(@"\\") || IsUrl(s) || (s.Length >= 3 && char.IsLetter(s[0]) && s[1] == ':' && (s[2] == '\\' || s[2] == '/'));
+        }
+    }
+
+    static class Logo
+    {
+        public static DrawingVisual Visual(double size)
+        {
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                double k = size / 64.0;
+                dc.PushTransform(new ScaleTransform(k, k));
+                Ui.R(dc, Ui.B(Ui.C(0xFFF3E4)), null, 1, 1, 62, 62, 15);
+                dc.DrawRectangle(Ui.B(Ui.C(0xFFD9C7)), null, new Rect(12, 14, 20, 36));
+                dc.DrawRectangle(Ui.B(Ui.C(0xC9EBDD)), null, new Rect(32, 14, 20, 16));
+                dc.DrawRectangle(Ui.B(Ui.C(0xD9D2F8)), null, new Rect(32, 30, 20, 20));
+                Brush wall = Ui.B(Ui.Wall);
+                dc.DrawRectangle(wall, null, new Rect(10, 12, 44, 4));
+                dc.DrawRectangle(wall, null, new Rect(10, 12, 4, 40));
+                dc.DrawRectangle(wall, null, new Rect(50, 12, 4, 40));
+                dc.DrawRectangle(wall, null, new Rect(10, 48, 8, 4));
+                dc.DrawRectangle(wall, null, new Rect(29, 48, 25, 4));
+                dc.DrawRectangle(wall, null, new Rect(31, 14, 3, 36));
+                dc.DrawRectangle(wall, null, new Rect(32, 29, 20, 3));
+                Ui.Arc(dc, Ui.P(Ui.Wall, 1.6), new Point(18, 39), new Point(29, 50), 11, true);
+                dc.DrawLine(Ui.P(Ui.Wall, 2.2), new Point(18, 50), new Point(18, 39));
+                dc.Pop();
+            }
+            return dv;
+        }
+        public static BitmapSource Bitmap(int px)
+        {
+            var rtb = new RenderTargetBitmap(px, px, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(Visual(px));
+            rtb.Freeze();
+            return rtb;
+        }
+        static byte[] Png(BitmapSource bmp)
+        {
+            var enc = new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(bmp));
+            using (var ms = new MemoryStream()) { enc.Save(ms); return ms.ToArray(); }
+        }
+        static byte[] Dib(BitmapSource bmp)
+        {
+            int s = bmp.PixelWidth;
+            var conv = new FormatConvertedBitmap(bmp, PixelFormats.Bgra32, null, 0);
+            int stride = s * 4;
+            byte[] px = new byte[stride * s];
+            conv.CopyPixels(px, stride, 0);
+            int maskStride = ((s + 31) / 32) * 4;
+            using (var ms = new MemoryStream())
+            using (var bw = new BinaryWriter(ms))
+            {
+                bw.Write(40); bw.Write(s); bw.Write(s * 2); bw.Write((short)1); bw.Write((short)32);
+                bw.Write(0); bw.Write(stride * s + maskStride * s); bw.Write(0); bw.Write(0); bw.Write(0); bw.Write(0);
+                for (int y = s - 1; y >= 0; y--) bw.Write(px, y * stride, stride);
+                bw.Write(new byte[maskStride * s]);
+                bw.Flush();
+                return ms.ToArray();
+            }
+        }
+        public static void WriteIco(string path)
+        {
+            using (var fs = File.Create(path)) WriteIco(fs);
+        }
+
+        public static void WriteIco(Stream stream)
+        {
+            int[] sizes = { 16, 24, 32, 48, 64, 256 };
+            var blobs = new List<byte[]>();
+            foreach (int s in sizes) blobs.Add(s >= 256 ? Png(Bitmap(s)) : Dib(Bitmap(s)));
+            var bw = new BinaryWriter(stream);
+            {
+                bw.Write((short)0); bw.Write((short)1); bw.Write((short)sizes.Length);
+                int offset = 6 + 16 * sizes.Length;
+                for (int i = 0; i < sizes.Length; i++)
+                {
+                    byte dim = (byte)(sizes[i] >= 256 ? 0 : sizes[i]);
+                    bw.Write(dim); bw.Write(dim); bw.Write((byte)0); bw.Write((byte)0);
+                    bw.Write((short)1); bw.Write((short)32);
+                    bw.Write(blobs[i].Length); bw.Write(offset);
+                    offset += blobs[i].Length;
+                }
+                foreach (byte[] b in blobs) bw.Write(b);
+                bw.Flush();
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ drawn elements
+    class FolderIcon : FrameworkElement
+    {
+        public Tone Tone;
+        public int Kind;
+        protected override void OnRender(DrawingContext dc)
+        {
+            Brush back = Ui.B(Tone.Deep), front = Ui.B(Tone.Accent), white = Ui.B(Ui.A(Colors.White, 225));
+            if (Kind == 1)
+            {
+                // little server / cabinet
+                Ui.R(dc, front, null, 1, 0, 18, 16, 3.5);
+                dc.DrawRectangle(white, null, new Rect(4, 4, 8, 2));
+                dc.DrawRectangle(white, null, new Rect(4, 10, 8, 2));
+                dc.DrawEllipse(white, null, new Point(15, 5), 1.3, 1.3);
+                dc.DrawEllipse(white, null, new Point(15, 11), 1.3, 1.3);
+                dc.DrawRectangle(back, null, new Rect(1, 7.5, 18, 1));
+            }
+            else if (Kind == 2)
+            {
+                dc.DrawEllipse(front, null, new Point(10, 8), 8, 8);
+                Pen p = Ui.P(Ui.A(Colors.White, 225), 1.2);
+                dc.DrawLine(p, new Point(2, 8), new Point(18, 8));
+                dc.DrawEllipse(null, p, new Point(10, 8), 3.6, 8);
+            }
+            else
+            {
+                Ui.R(dc, back, null, 0, 0, 9, 6, 2);
+                Ui.R(dc, back, null, 0, 2, 20, 14, 2.5);
+                Ui.R(dc, front, null, 0, 5, 20, 11, 2.5);
+            }
+        }
+    }
+
+    class RoomChrome : FrameworkElement
+    {
+        public Tone Tone;
+        public string Decor;
+        public double TL, TT, TR, TB;        // wall thickness on each side
+        public bool ExtL, ExtT, ExtR, ExtB;  // exterior sides get a window
+        public int DoorSide;                 // 0 none, 1 top, 2 bottom
+        public bool DropHot;
+        public bool DecorClear = true;       // false while tiles cover the furniture corner
+        public const double DoorW = 26;
+
+        double DoorX(double w) { return Math.Round(w - TR - 34 - DoorW); }
+        public double DoorCenter(double w) { return DoorX(w) + DoorW / 2; }
+
+        // a cosy spot on the furniture (room coordinates), if this room shows any
+        public Point? NapSpot(double w, double h)
+        {
+            if (!DecorClear || w < 210 || h < 150) return null;
+            double ox = w - TR - 76, oy = h - TB - 58;
+            switch (Decor)
+            {
+                case "bed": return new Point(ox + 37, oy + 15);
+                case "sofa": return new Point(ox + 32, oy + 31);
+                case "desk": return new Point(ox + 32, oy + 11);
+                case "table": return new Point(ox + 34, oy + 23);
+            }
+            return null;
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            double w = ActualWidth, h = ActualHeight;
+            if (w < 20 || h < 20) return;
+            dc.DrawRectangle(Ui.B(Tone.Floor), null, new Rect(0, 0, w, h));
+
+            // faint floor tiles
+            Pen tile = Ui.P(Ui.A(Tone.Accent, 22), 1);
+            for (double x = TL + 30.5; x < w - TR; x += 30) dc.DrawLine(tile, new Point(x, TT), new Point(x, h - TB));
+            for (double y = TT + 30.5; y < h - TB; y += 30) dc.DrawLine(tile, new Point(TL, y), new Point(w - TR, y));
+
+            DrawDecor(dc, w, h);
+
+            if (DropHot)
+            {
+                var dash = new Pen(Ui.B(Tone.Accent), 1.5) { DashStyle = new DashStyle(new double[] { 4, 3 }, 0) };
+                dash.Freeze();
+                Ui.R(dc, Ui.B(Ui.A(Tone.Accent, 34)), dash, TL + 4, TT + 4, w - TL - TR - 8, h - TT - TB - 8, 9);
+            }
+
+            // walls
+            Brush wall = Ui.B(Ui.Wall);
+            double dx = DoorX(w);
+            if (DoorSide == 1)
+            {
+                dc.DrawRectangle(wall, null, new Rect(0, 0, dx, TT));
+                dc.DrawRectangle(wall, null, new Rect(dx + DoorW, 0, w - dx - DoorW, TT));
+            }
+            else dc.DrawRectangle(wall, null, new Rect(0, 0, w, TT));
+            if (DoorSide == 2)
+            {
+                dc.DrawRectangle(wall, null, new Rect(0, h - TB, dx, TB));
+                dc.DrawRectangle(wall, null, new Rect(dx + DoorW, h - TB, w - dx - DoorW, TB));
+            }
+            else dc.DrawRectangle(wall, null, new Rect(0, h - TB, w, TB));
+            dc.DrawRectangle(wall, null, new Rect(0, 0, TL, h));
+            dc.DrawRectangle(wall, null, new Rect(w - TR, 0, TR, h));
+
+            // windows on exterior walls
+            if (ExtT && DoorSide != 1) { double len = Math.Round(Store.Clamp(w * 0.34, 40, 140)); Ui.WindowMark(dc, new Rect(Math.Round((w - len) / 2), 0, len, TT), true); }
+            if (ExtB && DoorSide != 2) { double len = Math.Round(Store.Clamp(w * 0.34, 40, 140)); Ui.WindowMark(dc, new Rect(Math.Round((w - len) / 2), h - TB, len, TB), true); }
+            if (ExtL) { double len = Math.Round(Store.Clamp(h * 0.34, 34, 110)); Ui.WindowMark(dc, new Rect(0, Math.Round((h - len) / 2), TL, len), false); }
+            if (ExtR) { double len = Math.Round(Store.Clamp(h * 0.34, 34, 110)); Ui.WindowMark(dc, new Rect(w - TR, Math.Round((h - len) / 2), TR, len), false); }
+
+            // door: leaf + swing drawn outward (into the hall)
+            Pen leaf = Ui.P(Ui.Wall, 2), swing = Ui.P(Ui.A(Ui.Wall, 110), 1);
+            if (DoorSide == 2)
+            {
+                double hx = dx + DoorW;
+                dc.DrawLine(leaf, new Point(hx - 1, h), new Point(hx - 1, h + DoorW));
+                Ui.Arc(dc, swing, new Point(hx - 1, h + DoorW), new Point(dx, h), DoorW, true);
+            }
+            else if (DoorSide == 1)
+            {
+                dc.DrawLine(leaf, new Point(dx + 1, 0), new Point(dx + 1, -DoorW));
+                Ui.Arc(dc, swing, new Point(dx + 1, -DoorW), new Point(dx + DoorW, 0), DoorW, true);
+            }
+        }
+
+        void DrawDecor(DrawingContext dc, double w, double h)
+        {
+            if (!DecorClear || string.IsNullOrEmpty(Decor) || Decor == "none") return;
+            if (w < 210 || h < 150) return;
+            double ox = w - TR - 76, oy = h - TB - 58;
+            Pen pen = Ui.P(Ui.A(Tone.Deep, 105), 1.2);
+            Brush fill = Ui.B(Ui.A(Colors.White, 170)), soft = Ui.B(Ui.A(Tone.Accent, 75));
+            switch (Decor)
+            {
+                case "desk":
+                    Ui.R(dc, fill, pen, ox + 23, oy + 0, 18, 5, 2.5);
+                    dc.DrawEllipse(soft, pen, new Point(ox + 32, oy + 11), 8, 8);
+                    Ui.R(dc, fill, pen, ox + 4, oy + 22, 56, 24, 3);
+                    Ui.R(dc, null, pen, ox + 24, oy + 26, 16, 5, 1.5);
+                    dc.DrawLine(Ui.P(Ui.A(Tone.Deep, 130), 2.4), new Point(ox + 21, oy + 40), new Point(ox + 43, oy + 40));
+                    break;
+                case "sofa":
+                    dc.DrawEllipse(fill, pen, new Point(ox + 32, oy + 7), 13, 6.5);
+                    Ui.R(dc, soft, pen, ox + 4, oy + 20, 56, 26, 7);
+                    Ui.R(dc, fill, pen, ox + 4, oy + 38, 56, 8, 4);
+                    Ui.R(dc, fill, pen, ox + 4, oy + 20, 9, 24, 4);
+                    Ui.R(dc, fill, pen, ox + 51, oy + 20, 9, 24, 4);
+                    dc.DrawLine(pen, new Point(ox + 32, oy + 21), new Point(ox + 32, oy + 38));
+                    break;
+                case "table":
+                    Ui.R(dc, soft, pen, ox + 29, oy - 2, 10, 10, 3);
+                    Ui.R(dc, soft, pen, ox + 29, oy + 38, 10, 10, 3);
+                    Ui.R(dc, soft, pen, ox + 9, oy + 18, 10, 10, 3);
+                    Ui.R(dc, soft, pen, ox + 49, oy + 18, 10, 10, 3);
+                    dc.DrawEllipse(fill, pen, new Point(ox + 34, oy + 23), 13, 13);
+                    break;
+                case "shelf":
+                    for (int i = 0; i < 3; i++)
+                    {
+                        double x = ox + 2 + i * 20;
+                        Ui.R(dc, fill, pen, x, oy + 32, 20, 14, 1.5);
+                        dc.DrawLine(pen, new Point(x, oy + 32), new Point(x + 20, oy + 46));
+                    }
+                    Plant(dc, new Point(ox + 50, oy + 14), 9);
+                    break;
+                case "bed":
+                    Ui.R(dc, fill, pen, ox + 16, oy + 0, 42, 46, 5);
+                    Ui.R(dc, soft, pen, ox + 16, oy + 0, 42, 27, 5);
+                    Ui.R(dc, fill, pen, ox + 23, oy + 33, 28, 9, 4);
+                    Ui.R(dc, fill, pen, ox + 1, oy + 32, 12, 14, 2);
+                    dc.DrawEllipse(soft, pen, new Point(ox + 7, oy + 39), 3, 3);
+                    break;
+                case "plant":
+                    Plant(dc, new Point(ox + 42, oy + 28), 15);
+                    break;
+            }
+        }
+
+        void Plant(DrawingContext dc, Point c, double r)
+        {
+            Pen pen = Ui.P(Ui.A(Tone.Deep, 105), 1.2);
+            dc.DrawEllipse(Ui.B(Ui.A(Colors.White, 170)), pen, c, r, r);
+            Brush leaf = Ui.B(Ui.A(Tone.Accent, 120));
+            double k = r * 0.42;
+            dc.DrawEllipse(leaf, null, new Point(c.X - k, c.Y - k * 0.6), k, k);
+            dc.DrawEllipse(leaf, null, new Point(c.X + k, c.Y - k * 0.6), k, k);
+            dc.DrawEllipse(leaf, null, new Point(c.X, c.Y + k * 0.9), k, k);
+        }
+    }
+
+    class HallView : FrameworkElement
+    {
+        protected override void OnRender(DrawingContext dc)
+        {
+            double w = ActualWidth, h = ActualHeight;
+            if (w < 20 || h < 10) return;
+            const double T = 6;
+            dc.DrawRectangle(Ui.B(Ui.HallFloor), null, new Rect(0, 0, w, h));
+            Pen tile = Ui.P(Ui.C(0xE8E0D4), 1);
+            for (double x = T + 28.5; x < w - T; x += 28) dc.DrawLine(tile, new Point(x, 0), new Point(x, h));
+            double mid = Math.Floor(h / 2) + 0.5;
+            dc.DrawLine(tile, new Point(T, mid), new Point(w - T, mid));
+
+            Brush wall = Ui.B(Ui.Wall);
+            double g = 30, gy = Math.Round((h - g) / 2), r = g / 2;
+            dc.DrawRectangle(wall, null, new Rect(0, 0, T, gy));
+            dc.DrawRectangle(wall, null, new Rect(0, gy + g, T, h - gy - g));
+            Pen leaf = Ui.P(Ui.Wall, 2), swing = Ui.P(Ui.A(Ui.Wall, 110), 1);
+            dc.DrawLine(leaf, new Point(T, gy + 1), new Point(T + r, gy + 1));
+            Ui.Arc(dc, swing, new Point(T + r, gy + 1), new Point(T, gy + r), r, true);
+            dc.DrawLine(leaf, new Point(T, gy + g - 1), new Point(T + r, gy + g - 1));
+            Ui.Arc(dc, swing, new Point(T + r, gy + g - 1), new Point(T, gy + g - r), r, false);
+
+            dc.DrawRectangle(wall, null, new Rect(w - T, 0, T, h));
+            Ui.WindowMark(dc, new Rect(w - T, 11, T, h - 22), false);
+
+            var ft = Ui.Text("복 도", Ui.Head, 10.5, FontWeights.Bold, Ui.B(Ui.C(0xB3A99D)));
+            dc.DrawText(ft, new Point(T + r + 14, Math.Round((h - ft.Height) / 2)));
+
+            // a pot plant by the window
+            Point c = new Point(w - T - 18, h / 2);
+            Pen pen = Ui.P(Ui.C(0xB9C7A6), 1.2);
+            dc.DrawEllipse(Ui.B(Ui.C(0xFFFFFF)), pen, c, 9, 9);
+            Brush lf = Ui.B(Ui.C(0xBFD8A5));
+            dc.DrawEllipse(lf, null, new Point(c.X - 3.6, c.Y - 2.2), 3.8, 3.8);
+            dc.DrawEllipse(lf, null, new Point(c.X + 3.6, c.Y - 2.2), 3.8, 3.8);
+            dc.DrawEllipse(lf, null, new Point(c.X, c.Y + 3.4), 3.8, 3.8);
+        }
+    }
+
+    // grid-line bubbles (X1, X2 ... / Y1, Y2 ...) around the plan
+    class AxisLayer : FrameworkElement
+    {
+        public List<double> Xs = new List<double>(), Ys = new List<double>();
+        public Rect PlanRect;
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            if (PlanRect.Width <= 0 || PlanRect.Height <= 0) return;
+            Color c = Ui.C(0xE3A596);
+            var line = new Pen(Ui.B(c), 1) { DashStyle = new DashStyle(new double[] { 6, 2, 1.5, 2 }, 0) };
+            line.Freeze();
+            Pen ring = Ui.P(c, 1.2);
+            Brush paper = Ui.B(Ui.Paper), ink = Ui.B(Ui.C(0xC57F6E));
+            const double R = 9;
+            for (int i = 0; i < Xs.Count; i++)
+            {
+                double x = Math.Round(Xs[i]) + 0.5, cy = PlanRect.Top - 20;
+                dc.DrawLine(line, new Point(x, cy + R), new Point(x, PlanRect.Top - 1));
+                dc.DrawLine(line, new Point(x, PlanRect.Bottom + 1), new Point(x, PlanRect.Bottom + 9));
+                dc.DrawEllipse(paper, ring, new Point(x, cy), R, R);
+                var ft = Ui.Text("X" + (i + 1), Ui.Head, 8.5, FontWeights.Bold, ink);
+                dc.DrawText(ft, new Point(x - ft.Width / 2, cy - ft.Height / 2));
+            }
+            for (int i = 0; i < Ys.Count; i++)
+            {
+                double y = Math.Round(Ys[i]) + 0.5, cx = PlanRect.Left - 22;
+                dc.DrawLine(line, new Point(cx + R, y), new Point(PlanRect.Left - 1, y));
+                dc.DrawLine(line, new Point(PlanRect.Right + 1, y), new Point(PlanRect.Right + 9, y));
+                dc.DrawEllipse(paper, ring, new Point(cx, y), R, R);
+                var ft = Ui.Text("Y" + (i + 1), Ui.Head, 8.5, FontWeights.Bold, ink);
+                dc.DrawText(ft, new Point(cx - ft.Width / 2, y - ft.Height / 2));
+            }
+        }
+    }
+
+    // scale bar + north arrow in the footer
+    class PlanMarks : FrameworkElement
+    {
+        protected override void OnRender(DrawingContext dc)
+        {
+            Color c = Ui.C(0x91887E);
+            Brush ink = Ui.B(c);
+            Pen pen = Ui.P(c, 1);
+            double y = 16;
+            for (int i = 0; i < 4; i++) dc.DrawRectangle(i % 2 == 0 ? ink : Brushes.White, pen, new Rect(0.5 + i * 15, y + 0.5, 15, 4));
+            string[] lab = { "0", "5", "10m" };
+            for (int i = 0; i < 3; i++)
+            {
+                var ft = Ui.Text(lab[i], Ui.Body, 8, FontWeights.Normal, ink);
+                dc.DrawText(ft, new Point(i * 30 - (i == 0 ? 0 : ft.Width / 2 - 2), y - 11));
+            }
+            Point n = new Point(92, 14);
+            dc.DrawEllipse(null, pen, n, 10, 10);
+            var g = new StreamGeometry();
+            using (var s = g.Open())
+            {
+                s.BeginFigure(new Point(n.X, n.Y - 8), true, true);
+                s.LineTo(new Point(n.X - 4.5, n.Y + 5.5), true, false);
+                s.LineTo(new Point(n.X, n.Y + 2.5), true, false);
+                s.LineTo(new Point(n.X + 4.5, n.Y + 5.5), true, false);
+            }
+            g.Freeze();
+            dc.DrawGeometry(ink, null, g);
+            var nt = Ui.Text("N", Ui.Head, 8.5, FontWeights.Bold, ink);
+            dc.DrawText(nt, new Point(n.X + 13, n.Y - nt.Height / 2));
+        }
+    }
+
+    // ------------------------------------------------------------------ the cat
+    enum CatPose { Walk, Sit, Groom, Loaf, Sleep, Stretch }
+
+    // Top-down drawing of a white cat with ginger patches. Local space: nose points to +X, 1 unit is about 1px.
+    static class CatArt
+    {
+        static readonly Color FurC = Ui.C(0xFFFCF6), EdgeC = Ui.C(0xC9B6A1), OrangeC = Ui.C(0xE9A254), StripeC = Ui.C(0xCB7C30);
+        static readonly Brush Fur = Ui.B(FurC), Orange = Ui.B(OrangeC), Pink = Ui.B(Ui.C(0xF2ABAB)), Eye = Ui.B(Ui.C(0x4A3A2E)), Shadow = Ui.B(Color.FromArgb(36, 70, 45, 20));
+        static readonly Pen Edge = Ui.P(EdgeC, 0.9), Mark = Ui.P(StripeC, 1.3), EarEdge = Ui.P(StripeC, 0.8), Whisker = Ui.P(Ui.C(0xB3A698), 0.6), Lid = Ui.P(Ui.C(0x4A3A2E), 1.0);
+        static readonly Pen TailEdge = Round(EdgeC, 7.6), TailFur = Round(OrangeC, 6), TailStripe = Dashed(StripeC, 6), CollarPen = Round(Ui.C(0xD6A43C), 2.6);
+
+        static Pen Round(Color c, double w)
+        {
+            var p = new Pen(Ui.B(c), w) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+            p.Freeze();
+            return p;
+        }
+        static Pen Dashed(Color c, double w)
+        {
+            var p = new Pen(Ui.B(c), w) { DashStyle = new DashStyle(new double[] { 0.42, 1.05 }, 0.9), DashCap = PenLineCap.Flat };
+            p.Freeze();
+            return p;
+        }
+        static Point Mix(Point p, Point q, double t) { return new Point(p.X + (q.X - p.X) * t, p.Y + (q.Y - p.Y) * t); }
+
+        public static void Draw(DrawingContext dc, Point pos, double heading, CatPose pose, double gait, double tail, double headTurn, double breath, double scale)
+        {
+            double bx = -1, brx = 17, bry = 10.5;      // body ellipse
+            double nx = 16, hang = headTurn;           // neck pivot, head angle
+            Point? headAt = null;                      // explicit head centre (curled up)
+            bool eyesClosed = false, tailLast = false;
+            var paws = new List<Point>(4);
+            Point t0, t1, t2, t3;
+            double a = Math.Sin(tail);
+            switch (pose)
+            {
+                case CatPose.Sit:
+                case CatPose.Groom:
+                    bx = -3; brx = 12.5; bry = 11.5; nx = 2;
+                    paws.Add(new Point(16.5, -3.2));
+                    if (pose == CatPose.Groom) paws.Add(new Point(12.5, 9.5)); else paws.Add(new Point(16.5, 3.2));
+                    t0 = new Point(-13, 3); t1 = new Point(-19, 13); t2 = new Point(-4, 18.5); t3 = new Point(9, 14 + 1.6 * a);
+                    break;
+                case CatPose.Loaf:
+                    bx = -2; brx = 15; bry = 11.5; nx = 8;
+                    t0 = new Point(-14, 4); t1 = new Point(-19, 13); t2 = new Point(-5, 16.5); t3 = new Point(7, 13);
+                    eyesClosed = Math.Sin(breath * 0.35) > 0.2;
+                    break;
+                case CatPose.Sleep:
+                    double k = 1 + 0.025 * Math.Sin(breath);
+                    bx = 0; brx = 14 * k; bry = 12.8 * k;
+                    headAt = new Point(9, 6); hang = 2.0; eyesClosed = true; tailLast = true;
+                    t0 = new Point(-12, 5); t1 = new Point(-13, 18); t2 = new Point(7, 20); t3 = new Point(17, 10.5);
+                    break;
+                case CatPose.Stretch:
+                    bx = -2; brx = 20.5; bry = 9; nx = 19; hang = 0;
+                    paws.Add(new Point(25, -5.5)); paws.Add(new Point(25, 5.5)); paws.Add(new Point(-16, -8)); paws.Add(new Point(-16, 8));
+                    t0 = new Point(-21, 0); t1 = new Point(-31, 0); t2 = new Point(-41, -2); t3 = new Point(-51, -3);
+                    break;
+                default:
+                    double s1 = Math.Sin(gait), s2 = Math.Sin(gait + Math.PI);
+                    paws.Add(new Point(13 + 5 * s1, -8)); paws.Add(new Point(13 + 5 * s2, 8));
+                    paws.Add(new Point(-11 + 5 * s2, -8.8)); paws.Add(new Point(-11 + 5 * s1, 8.8));
+                    t0 = new Point(-16, 0); t1 = new Point(-27, 3 * a); t2 = new Point(-36, 9 * a); t3 = new Point(-47, 5 * a + 3 * Math.Sin(tail * 0.5));
+                    break;
+            }
+            Point head = headAt.HasValue ? headAt.Value : new Point(nx + 7 * Math.Cos(hang), 7 * Math.Sin(hang));
+            double deg = heading * 180 / Math.PI;
+
+            dc.PushTransform(new TranslateTransform(pos.X, pos.Y));
+
+            // soft shadow, offset in screen space
+            dc.PushTransform(new TranslateTransform(1.5 * scale, 2.6 * scale));
+            dc.PushTransform(new RotateTransform(deg));
+            dc.PushTransform(new ScaleTransform(scale, scale));
+            dc.DrawEllipse(Shadow, null, new Point(bx, 0), brx + 1, bry + 1);
+            dc.DrawEllipse(Shadow, null, head, 8.6, 9.2);
+            dc.Pop(); dc.Pop(); dc.Pop();
+
+            dc.PushTransform(new RotateTransform(deg));
+            dc.PushTransform(new ScaleTransform(scale, scale));
+            if (!tailLast) Tail(dc, t0, t1, t2, t3);
+            foreach (Point p in paws) dc.DrawEllipse(Fur, Edge, p, 3.7, 2.9);
+
+            var body = new EllipseGeometry(new Point(bx, 0), brx, bry);
+            dc.DrawGeometry(Fur, null, body);
+            dc.PushClip(body);
+            double kx = brx / 17, ky = bry / 10.5;
+            dc.DrawEllipse(Orange, null, new Point(bx - 12.5 * kx, -1 * ky), 9 * kx, 10 * ky);          // rump saddle
+            dc.PushTransform(new RotateTransform(-24, bx + 1.5 * kx, 1.5 * ky));
+            dc.DrawEllipse(Orange, null, new Point(bx + 1.5 * kx, 1.5 * ky), 3.3 * kx, 9.5 * ky);       // side stripe
+            dc.Pop();
+            dc.DrawEllipse(Orange, null, new Point(bx + 9.5 * kx, -8 * ky), 5 * kx, 4.2 * ky);          // shoulder patch
+            dc.DrawLine(Mark, new Point(bx - 11 * kx, -6 * ky), new Point(bx - 11 * kx, 4 * ky));
+            dc.DrawLine(Mark, new Point(bx - 15 * kx, -4 * ky), new Point(bx - 15 * kx, 3 * ky));
+            dc.Pop();
+            dc.DrawGeometry(null, Edge, body);
+
+            dc.PushTransform(new TranslateTransform(head.X, head.Y));
+            dc.PushTransform(new RotateTransform(hang * 180 / Math.PI));
+            Head(dc, eyesClosed);
+            dc.Pop(); dc.Pop();
+            if (tailLast) Tail(dc, t0, t1, t2, t3);
+
+            dc.Pop(); dc.Pop(); dc.Pop();
+        }
+
+        static void Tail(DrawingContext dc, Point p0, Point p1, Point p2, Point p3)
+        {
+            var g = new StreamGeometry();
+            using (var c = g.Open())
+            {
+                c.BeginFigure(p0, false, false);
+                c.BezierTo(p1, p2, p3, true, true);
+            }
+            g.Freeze();
+            dc.DrawGeometry(null, TailEdge, g);
+            dc.DrawGeometry(null, TailFur, g);
+            dc.DrawGeometry(null, TailStripe, g);
+        }
+
+        // head-local space: centre at 0,0, nose towards +X
+        static void Head(DrawingContext dc, bool eyesClosed)
+        {
+            const double cr = 8.7, ccx = -1.6;
+            double ca = 112 * Math.PI / 180;
+            Ui.Arc(dc, CollarPen, new Point(ccx + cr * Math.Cos(ca), cr * Math.Sin(ca)), new Point(ccx + cr * Math.Cos(ca), -cr * Math.Sin(ca)), cr, true);
+            var skull = new EllipseGeometry(new Point(0, 0), 8, 8.8);
+            dc.DrawGeometry(Fur, null, skull);
+            dc.PushClip(skull);
+            dc.DrawEllipse(Orange, null, new Point(-2.6, -5.7), 6.2, 4.7);
+            dc.DrawEllipse(Orange, null, new Point(-2.6, 5.7), 6.2, 4.7);
+            dc.Pop();
+            dc.DrawGeometry(null, Edge, skull);
+            Ear(dc, -1);
+            Ear(dc, 1);
+            for (int s = -1; s <= 1; s += 2)
+            {
+                dc.DrawLine(Whisker, new Point(6.0, 2.6 * s), new Point(10.6, 8.0 * s));
+                dc.DrawLine(Whisker, new Point(5.4, 3.2 * s), new Point(7.6, 10.0 * s));
+                if (eyesClosed) dc.DrawLine(Lid, new Point(3.4, 3.5 * s), new Point(5.6, 3.5 * s));
+                else dc.DrawEllipse(Eye, null, new Point(4.5, 3.5 * s), 1.2, 1.4);
+            }
+            dc.DrawEllipse(Pink, null, new Point(7.8, 0), 1.1, 1.4);
+        }
+
+        static void Ear(DrawingContext dc, int s)
+        {
+            Point a = new Point(1.6, 6.0 * s), b = new Point(-5.2, 7.2 * s), tip = new Point(-3.0, 13.4 * s);
+            var g = new StreamGeometry();
+            using (var c = g.Open())
+            {
+                c.BeginFigure(a, true, true);
+                c.LineTo(b, true, true);
+                c.LineTo(tip, true, true);
+            }
+            g.Freeze();
+            dc.DrawGeometry(Orange, EarEdge, g);
+            Point m = new Point((a.X + b.X + tip.X) / 3, (a.Y + b.Y + tip.Y) / 3);
+            var inner = new StreamGeometry();
+            using (var c = inner.Open())
+            {
+                c.BeginFigure(Mix(a, m, 0.5), true, true);
+                c.LineTo(Mix(b, m, 0.5), true, true);
+                c.LineTo(Mix(tip, m, 0.45), true, true);
+            }
+            inner.Freeze();
+            dc.DrawGeometry(Pink, null, inner);
+        }
+
+        // every pose side by side, for checking the drawing
+        public static void SaveSheet(string path)
+        {
+            CatPose[] poses = { CatPose.Walk, CatPose.Walk, CatPose.Sit, CatPose.Groom, CatPose.Loaf, CatPose.Sleep, CatPose.Stretch };
+            int w = 210 * poses.Length, h = 190;
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                dc.DrawRectangle(Ui.B(Ui.C(0xDDF3E9)), null, new Rect(0, 0, w, h));
+                dc.DrawRectangle(Brushes.White, null, new Rect(0, h / 2, w, h / 2));
+                for (int i = 0; i < poses.Length; i++)
+                    Draw(dc, new Point(105 + i * 210, h / 2), i == 1 ? 0.6 : 0, poses[i], i == 1 ? 2.3 : 0.7, i == 1 ? 4.2 : 0.9,
+                        poses[i] == CatPose.Groom ? 1.15 : (i == 2 ? 0.7 : 0), 1.0, 2.0);
+            }
+            var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(dv);
+            var enc = new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(rtb));
+            using (var fs = File.Create(path)) enc.Save(fs);
+        }
+    }
+
+    // Where the cat may walk: room interiors, the door of each room, and the lanes (halls / outside) that join them.
+    class CatMap
+    {
+        public Rect Plan;
+        public double OutsideX;
+        public List<Rect> Rooms = new List<Rect>();
+        public List<Point> DoorIn = new List<Point>();
+        public List<int> Lane = new List<int>();
+        public List<double> LaneY = new List<double>();
+        public List<bool> LaneHall = new List<bool>();
+        public List<Point> Naps = new List<Point>();
+        public List<int> NapRoom = new List<int>();
+        public List<string> Names = new List<string>();
+        public List<Point> Seats = new List<Point>();
+        public List<double> Floor = new List<double>();         // per room: the folders reach down to here, below it the floor is free
+
+        // a spot just outside the entrance (the left end of the first hall): where people take their breaks
+        public Point Outside
+        {
+            get
+            {
+                for (int k = 0; k < LaneY.Count; k++) if (LaneHall[k]) return new Point(OutsideX - 2, LaneY[k] - 10);
+                return new Point(OutsideX, LaneY.Count > 0 ? LaneY[0] - 30 : Plan.Bottom);
+            }
+        }
+
+        // waypoints from inside room a to a spot outside
+        public List<Point> WayOut(int a, Point spot)
+        {
+            var path = new List<Point>();
+            int lane = Lane[a];
+            path.Add(DoorIn[a]);
+            path.Add(new Point(DoorIn[a].X, LaneY[lane]));
+            if (LaneHall[lane]) path.Add(new Point(Plan.Left + 18, LaneY[lane]));
+            path.Add(new Point(OutsideX, LaneY[lane]));
+            if (Math.Abs(spot.Y - LaneY[lane]) > 14) path.Add(new Point(OutsideX, spot.Y));
+            path.Add(spot);
+            return path;
+        }
+
+        // waypoints from inside room a to target inside room b (through the doors and halls)
+        public List<Point> Way(int a, int b, Point target)
+        {
+            var path = new List<Point>();
+            if (a != b)
+            {
+                int la = Lane[a], lb = Lane[b];
+                path.Add(DoorIn[a]);
+                path.Add(new Point(DoorIn[a].X, LaneY[la]));
+                if (la != lb)
+                {
+                    if (LaneHall[la]) path.Add(new Point(Plan.Left + 18, LaneY[la]));
+                    path.Add(new Point(OutsideX, LaneY[la]));
+                    path.Add(new Point(OutsideX, LaneY[lb]));
+                    if (LaneHall[lb]) path.Add(new Point(Plan.Left + 18, LaneY[lb]));
+                }
+                path.Add(new Point(DoorIn[b].X, LaneY[lb]));
+                path.Add(DoorIn[b]);
+            }
+            path.Add(target);
+            return path;
+        }
+
+        public bool Valid { get { return Rooms.Count > 0 && LaneY.Count > 0 && Plan.Width > 1 && Plan.Height > 1; } }
+
+        public bool Same(CatMap o)
+        {
+            if (o == null || o.Plan != Plan || o.Rooms.Count != Rooms.Count || o.LaneY.Count != LaneY.Count || o.Naps.Count != Naps.Count) return false;
+            for (int i = 0; i < Rooms.Count; i++) if (o.Rooms[i] != Rooms[i] || o.DoorIn[i] != DoorIn[i] || o.Lane[i] != Lane[i]) return false;
+            for (int i = 0; i < Naps.Count; i++) if (o.Naps[i] != Naps[i]) return false;
+            if (o.Names.Count != Names.Count) return false;
+            for (int i = 0; i < Names.Count; i++) if (o.Names[i] != Names[i]) return false;
+            return true;
+        }
+
+        // true when p is in a room, a doorway, a hall or on the outside path (never inside a wall)
+        public bool Walkable(Point p)
+        {
+            for (int i = 0; i < Rooms.Count; i++)
+            {
+                Rect r = Rooms[i];
+                r.Inflate(16, 16);
+                if (r.Contains(p)) return true;
+                double ly = LaneY[Lane[i]], y0 = Math.Min(DoorIn[i].Y, ly), y1 = Math.Max(DoorIn[i].Y, ly);
+                if (Math.Abs(p.X - DoorIn[i].X) <= 9 && p.Y >= y0 - 4 && p.Y <= y1 + 4) return true;
+            }
+            for (int k = 0; k < LaneY.Count; k++)
+                if (Math.Abs(p.Y - LaneY[k]) <= (LaneHall[k] ? 24 : 12) && p.X >= OutsideX - 8 && p.X <= Plan.Right) return true;
+            return Math.Abs(p.X - OutsideX) <= 10 && p.Y >= Plan.Top && p.Y <= Plan.Bottom + 30;
+        }
+    }
+
+    // The cat itself: a small state machine (walk / sit / groom / loaf / sleep / stretch) drawn above the plan.
+    class CatLayer : FrameworkElement
+    {
+        enum Mode { Walk, Sit, Groom, Loaf, Sleep, Stretch }
+
+        public const double Scale = 1.1;
+        public CatMap Map;
+        public Point Pos;
+        public double Travelled;
+        readonly Random rnd;
+        readonly List<Point> path = new List<Point>();
+        Mode mode = Mode.Sit;
+        double heading, t, dur = 1.5, speed = 40, gait, tail, tailRate = 1.8, headTurn, headWant, breath, legT;
+        double pounceCool = 10, mouseHot, sayT, holdT, petT;
+        string sayText = "야옹~";
+        int room, destRoom, zoomLeft;
+        bool napNext, sleepAfterLoaf;
+        Point lastMouse;
+        bool watchNow;
+        public bool Active;
+
+        public CatLayer(int seed)
+        {
+            rnd = seed < 0 ? new Random() : new Random(seed);
+            IsHitTestVisible = false;
+        }
+
+        public string ModeName { get { return mode.ToString(); } }
+
+        // One tick of the window's animation clock. Returns true while the cat is on the move.
+        // Sitting, loafing or asleep only the tail and the breathing move, so those are redrawn on the slow frames only.
+        public bool Tick(double dt, Point? mouse, bool slowFrame)
+        {
+            if (!Active || !IsVisible) return false;
+            Step(dt, mouse);
+            bool busy = mode == Mode.Walk || mode == Mode.Stretch || mode == Mode.Groom || sayT > 0 || watchNow || petT > 0;
+            if (busy || slowFrame) InvalidateVisual();
+            return busy;
+        }
+
+        // ---- geometry helpers
+        static double Norm(double a)
+        {
+            while (a > Math.PI) a -= 2 * Math.PI;
+            while (a < -Math.PI) a += 2 * Math.PI;
+            return a;
+        }
+        Point RandomIn(Rect r) { return new Point(r.X + rnd.NextDouble() * r.Width, r.Y + rnd.NextDouble() * r.Height); }
+        static Point ClampTo(Rect r, Point p) { return new Point(Store.Clamp(p.X, r.Left, r.Right), Store.Clamp(p.Y, r.Top, r.Bottom)); }
+
+        public void SetMap(CatMap m)
+        {
+            CatMap old = Map;
+            if (m != null && m.Same(old)) return;
+            Map = m;
+            if (m == null || !m.Valid) return;
+            if (old == null || !old.Valid)
+            {
+                room = rnd.Next(m.Rooms.Count);
+                Pos = RandomIn(m.Rooms[room]);
+                heading = rnd.NextDouble() * Math.PI * 2;
+                Begin(Mode.Sit, 1.5);
+                return;
+            }
+            // keep the same relative spot in the plan, then make sure that spot is walkable
+            double u = (Pos.X - old.Plan.X) / old.Plan.Width, v = (Pos.Y - old.Plan.Y) / old.Plan.Height;
+            Pos = new Point(m.Plan.X + u * m.Plan.Width, m.Plan.Y + v * m.Plan.Height);
+            Settle();
+        }
+
+        void Settle()
+        {
+            path.Clear();
+            napNext = false;
+            zoomLeft = 0;
+            int best = 0;
+            double bestD = double.MaxValue;
+            for (int i = 0; i < Map.Rooms.Count; i++)
+            {
+                Rect r = Map.Rooms[i];
+                double dx = Math.Max(Math.Max(r.Left - Pos.X, 0), Pos.X - r.Right), dy = Math.Max(Math.Max(r.Top - Pos.Y, 0), Pos.Y - r.Bottom);
+                double d = dx * dx + dy * dy;
+                if (d < bestD) { bestD = d; best = i; }
+            }
+            bool inHall = false;
+            if (bestD > 0)
+                for (int k = 0; k < Map.LaneY.Count && !inHall; k++)
+                    if (Map.LaneHall[k] && Math.Abs(Pos.Y - Map.LaneY[k]) < 16 && Pos.X > Map.Plan.Left + 12 && Pos.X < Map.Plan.Right - 12)
+                    {
+                        room = -1 - k;
+                        Pos = new Point(Pos.X, Map.LaneY[k]);
+                        inHall = true;
+                    }
+            if (!inHall)
+            {
+                room = best;
+                Pos = ClampTo(Map.Rooms[best], Pos);
+            }
+            destRoom = room;
+            if (mode == Mode.Walk || mode == Mode.Stretch) Begin(Mode.Sit, 1.0);
+        }
+
+        // ---- visitors
+        // the room the cat is standing in, or -1 while it is in a hall, a doorway or outside
+        public int RoomAt()
+        {
+            if (Map == null || !Map.Valid) return -1;
+            for (int i = 0; i < Map.Rooms.Count; i++) if (Map.Rooms[i].Contains(Pos)) return i;
+            return -1;
+        }
+
+        // Somebody is coming over: the cat stays where it is for that many seconds. False while it is between rooms.
+        public bool Hold(double seconds)
+        {
+            int at = RoomAt();
+            if (at < 0) return false;
+            if (mode == Mode.Walk || mode == Mode.Stretch)
+            {
+                path.Clear();
+                napNext = false;
+                zoomLeft = 0;
+                room = at;
+                destRoom = at;
+                Begin(Mode.Sit, 4);
+            }
+            if (seconds > holdT) holdT = seconds;
+            return true;
+        }
+
+        // called every tick while a hand is on the cat
+        public void Pet()
+        {
+            if (petT <= 0) { sayText = "골골골~"; sayT = 1.8; }
+            petT = 0.5;
+        }
+
+        // ---- behaviour
+        void Begin(Mode m, double seconds)
+        {
+            mode = m;
+            t = 0;
+            dur = seconds;
+            headWant = 0;
+            tailRate = m == Mode.Sit ? 1.8 : m == Mode.Groom ? 1.2 : m == Mode.Loaf ? 0.9 : m == Mode.Sleep ? 0.25 : 0;
+            if (m == Mode.Sit && holdT <= 0 && rnd.NextDouble() < 0.1) { sayText = "야옹~"; sayT = 1.6; }
+        }
+
+        void BeginWalk()
+        {
+            mode = Mode.Walk;
+            t = 0;
+            legT = 0;
+            headWant = 0;
+            tailRate = speed > 100 ? 9 : 4.5;
+        }
+
+        int RandomOtherRoom()
+        {
+            int n = Map.Rooms.Count;
+            if (n <= 1) return 0;
+            int b = rnd.Next(n - 1);
+            return b >= room && room >= 0 ? b + 1 : b;
+        }
+
+        void Wander()
+        {
+            if (room < 0 || room >= Map.Rooms.Count) { Go(rnd.Next(Map.Rooms.Count), 42, null); return; }
+            Point target = Pos;
+            for (int i = 0; i < 8; i++)
+            {
+                target = RandomIn(Map.Rooms[room]);
+                if ((target - Pos).Length > 50) break;
+            }
+            path.Clear();
+            path.Add(target);
+            destRoom = room;
+            speed = 34 + rnd.NextDouble() * 14;
+            BeginWalk();
+        }
+
+        // walk to room b (through the doors), ending at spot or somewhere random in it
+        void Go(int b, double v, Point? spot)
+        {
+            if (b < 0 || b >= Map.Rooms.Count) { Begin(Mode.Sit, 2); return; }
+            Point target = spot.HasValue ? spot.Value : RandomIn(Map.Rooms[b]);
+            path.Clear();
+            if (b != room)
+            {
+                int lane;
+                if (room >= 0 && room < Map.Rooms.Count)
+                {
+                    lane = Map.Lane[room];
+                    path.Add(Map.DoorIn[room]);
+                    path.Add(new Point(Map.DoorIn[room].X, Map.LaneY[lane]));
+                }
+                else lane = Math.Min(Map.LaneY.Count - 1, Math.Max(0, -1 - room));
+                AlongLanes(lane, Map.Lane[b], Map.DoorIn[b].X);
+                path.Add(Map.DoorIn[b]);
+            }
+            path.Add(target);
+            destRoom = b;
+            speed = v;
+            BeginWalk();
+        }
+
+        // from lane `from` to x in lane `to`; different lanes are joined outside, along the left side of the building
+        void AlongLanes(int from, int to, double x)
+        {
+            if (from != to)
+            {
+                if (Map.LaneHall[from]) path.Add(new Point(Map.Plan.Left + 18, Map.LaneY[from]));
+                path.Add(new Point(Map.OutsideX, Map.LaneY[from]));
+                path.Add(new Point(Map.OutsideX, Map.LaneY[to]));
+                if (Map.LaneHall[to]) path.Add(new Point(Map.Plan.Left + 18, Map.LaneY[to]));
+            }
+            path.Add(new Point(x, Map.LaneY[to]));
+        }
+
+        void GoHall()
+        {
+            var halls = new List<int>();
+            for (int k = 0; k < Map.LaneY.Count; k++) if (Map.LaneHall[k]) halls.Add(k);
+            if (halls.Count == 0 || room < 0 || room >= Map.Rooms.Count) { Wander(); return; }
+            int kk = halls[rnd.Next(halls.Count)], lane = Map.Lane[room];
+            path.Clear();
+            path.Add(Map.DoorIn[room]);
+            path.Add(new Point(Map.DoorIn[room].X, Map.LaneY[lane]));
+            AlongLanes(lane, kk, Map.Plan.Left + 60 + rnd.NextDouble() * Math.Max(10, Map.Plan.Width - 110));
+            destRoom = -1 - kk;
+            speed = 42;
+            BeginWalk();
+        }
+
+        void GoNap()
+        {
+            if (Map.Naps.Count == 0 || room < 0)
+            {
+                sleepAfterLoaf = true;
+                Begin(Mode.Loaf, 4);
+                return;
+            }
+            int s = rnd.Next(Map.Naps.Count);
+            napNext = true;
+            Go(Map.NapRoom[s], 42, Map.Naps[s]);
+        }
+
+        void Arrive()
+        {
+            room = destRoom;
+            if (napNext)
+            {
+                napNext = false;
+                sleepAfterLoaf = true;
+                Begin(Mode.Loaf, 3 + rnd.NextDouble() * 3);
+                return;
+            }
+            if (zoomLeft > 0 && room >= 0)
+            {
+                zoomLeft--;
+                Go(RandomOtherRoom(), 190, null);
+                return;
+            }
+            double r = rnd.NextDouble();
+            if (room < 0 || r < 0.50) Begin(Mode.Sit, 2 + rnd.NextDouble() * 5);
+            else if (r < 0.66) Begin(Mode.Groom, 3 + rnd.NextDouble() * 3);
+            else if (r < 0.80) Begin(Mode.Loaf, 6 + rnd.NextDouble() * 9);
+            else Wander();
+        }
+
+        void Next()
+        {
+            double r = rnd.NextDouble();
+            switch (mode)
+            {
+                case Mode.Sleep:
+                    Begin(Mode.Stretch, 1.4);
+                    break;
+                case Mode.Stretch:
+                    Wander();
+                    break;
+                case Mode.Loaf:
+                    if (sleepAfterLoaf || r < 0.3)
+                    {
+                        sleepAfterLoaf = false;
+                        Begin(Mode.Sleep, 18 + rnd.NextDouble() * 30);
+                    }
+                    else Begin(Mode.Stretch, 1.4);
+                    break;
+                case Mode.Groom:
+                    if (r < 0.6) Begin(Mode.Sit, 2 + rnd.NextDouble() * 3); else Wander();
+                    break;
+                default:
+                    if (room < 0) Go(rnd.Next(Map.Rooms.Count), 42, null);
+                    else if (r < 0.38) Wander();
+                    else if (r < 0.62) Go(RandomOtherRoom(), 44, null);
+                    else if (r < 0.72) Begin(Mode.Groom, 3 + rnd.NextDouble() * 3);
+                    else if (r < 0.82) Begin(Mode.Loaf, 6 + rnd.NextDouble() * 9);
+                    else if (r < 0.89) { zoomLeft = 1 + rnd.Next(2); Go(RandomOtherRoom(), 190, null); }
+                    else if (r < 0.95) GoHall();
+                    else GoNap();
+                    break;
+            }
+        }
+
+        // one tick of cat life. mouse is the pointer position over the plan, or null when it is elsewhere.
+        public void Step(double dt, Point? mouse)
+        {
+            if (Map == null || !Map.Valid) return;
+            if (room >= Map.Rooms.Count) Settle();
+            if (dt > 0.1) dt = 0.1;
+            t += dt;
+            tail += dt * tailRate;
+            breath += dt * 2.1;
+            pounceCool -= dt;
+            if (sayT > 0) sayT -= dt;
+            if (holdT > 0) holdT -= dt;
+            if (petT > 0) petT -= dt;
+            headTurn += Store.Clamp(headWant - headTurn, -3.5 * dt, 3.5 * dt);
+
+            // a moving pointer in the same room is interesting
+            bool watching = false;
+            if (mouse.HasValue)
+            {
+                Point mp = mouse.Value;
+                mouseHot = (mp - lastMouse).Length > 1.5 ? 1.2 : Math.Max(0, mouseHot - dt);
+                lastMouse = mp;
+                if (mouseHot > 0 && room >= 0 && (mode == Mode.Sit || mode == Mode.Loaf))
+                {
+                    Rect r = Map.Rooms[room];
+                    r.Inflate(12, 12);
+                    if (r.Contains(mp))
+                    {
+                        watching = true;
+                        Vector d = mp - Pos;
+                        headWant = Store.Clamp(Norm(Math.Atan2(d.Y, d.X) - heading), -1.1, 1.1);
+                        if (mode == Mode.Sit && holdT <= 0 && pounceCool <= 0 && d.Length > 40 && rnd.NextDouble() < dt * 0.5)
+                        {
+                            pounceCool = 14 + rnd.NextDouble() * 16;
+                            path.Clear();
+                            path.Add(ClampTo(Map.Rooms[room], mp));
+                            destRoom = room;
+                            speed = 120;
+                            BeginWalk();
+                        }
+                    }
+                }
+            }
+            else mouseHot = 0;
+            watchNow = watching;
+
+            if (mode == Mode.Walk)
+            {
+                if (path.Count == 0) { Arrive(); return; }
+                Point target = path[0];
+                Vector d = target - Pos;
+                double dist = d.Length;
+                legT += dt;
+                if (dist < (path.Count == 1 ? 2.5 : 4.5) || legT > 20)
+                {
+                    if (legT > 20) Pos = target;
+                    path.RemoveAt(0);
+                    legT = 0;
+                    return;
+                }
+                double err = Norm(Math.Atan2(d.Y, d.X) - heading);
+                double turn = (speed > 100 ? 9.0 : 4.2) * (1 + 28 / (dist + 4));
+                heading = Norm(heading + Store.Clamp(err, -turn * dt, turn * dt));
+                double f = Math.Abs(err) > 1.3 ? 0.12 : 0.3 + 0.7 * Math.Cos(err);
+                double step = Math.Min(speed * f * dt, dist);
+                Pos = new Point(Pos.X + Math.Cos(heading) * step, Pos.Y + Math.Sin(heading) * step);
+                gait += step * 0.25;
+                Travelled += step;
+            }
+            else
+            {
+                if (mode == Mode.Sit && !watching && rnd.NextDouble() < dt * 0.45) headWant = (rnd.NextDouble() - 0.5) * 1.7;
+                if (t >= dur)
+                {
+                    if (holdT > 0) t = Math.Max(0, dur - 1);      // company: stay put a little longer
+                    else Next();
+                }
+            }
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            if (Map == null || !Map.Valid) return;
+            CatPose pose = mode == Mode.Walk ? CatPose.Walk : mode == Mode.Sit ? CatPose.Sit : mode == Mode.Groom ? CatPose.Groom
+                : mode == Mode.Loaf ? CatPose.Loaf : mode == Mode.Sleep ? CatPose.Sleep : CatPose.Stretch;
+            double ht = mode == Mode.Groom ? 1.15 + 0.16 * Math.Sin(t * 11) : headTurn;
+            CatArt.Draw(dc, Pos, heading, pose, gait, tail, ht, breath, Scale);
+            if (mode == Mode.Sleep)
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    double ph = (t * 0.4 + i / 3.0) % 1.0;
+                    byte alpha = (byte)(200 * Math.Sin(Math.PI * ph));
+                    FormattedText z = Ui.Text("z", Ui.Head, 8 + 6 * ph, FontWeights.Bold, Ui.B(Color.FromArgb(alpha, 120, 108, 96)));
+                    dc.DrawText(z, new Point(Pos.X + 12 + 10 * ph + 3 * Math.Sin(ph * 7), Pos.Y - 16 - 24 * ph));
+                }
+            }
+            if (petT > 0)
+            {
+                // little hearts while it is being stroked
+                for (int i = 0; i < 2; i++)
+                {
+                    double ph = (breath * 0.2 + i / 2.0) % 1.0;
+                    byte alpha = (byte)(230 * Math.Sin(Math.PI * ph));
+                    FormattedText heart = Ui.Text("\u2665", Ui.Body, 9 + 4 * ph, FontWeights.Bold, Ui.B(Color.FromArgb(alpha, 232, 96, 120)));
+                    dc.DrawText(heart, new Point(Pos.X - 7 + 11 * i + 3 * Math.Sin(ph * 6 + i), Pos.Y - 22 - 22 * ph));
+                }
+            }
+            if (sayT > 0)
+            {
+                FormattedText ft = Ui.Text(sayText, Ui.Head, 10.5, FontWeights.Bold, Ui.B(Ui.Ink));
+                var box = new Rect(Math.Round(Pos.X + 10), Math.Round(Pos.Y - 38), Math.Round(ft.Width + 14), Math.Round(ft.Height + 8));
+                dc.DrawRoundedRectangle(Brushes.White, Ui.P(Ui.Line, 1), box, 9, 9);
+                dc.DrawText(ft, new Point(box.X + 7, box.Y + 4));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ coworkers
+    // Little people seen from above. Who they are and what they do comes from plan.json ("people").
+    // Local space: the nose points to +X, 1 unit is about 1px.
+    static class PersonArt
+    {
+        static readonly Brush Skin = Ui.B(Ui.C(0xF4CBA8)), SkinDark = Ui.B(Ui.C(0xDFA987)), Hair = Ui.B(Ui.C(0x2A2422)), Shoe = Ui.B(Ui.C(0x3A3531)),
+            Under = Ui.B(Ui.C(0x45464C)), Shadow = Ui.B(Color.FromArgb(34, 60, 40, 20)), Chair = Ui.B(Ui.C(0xCFC6BA)), TagBack = Ui.B(Color.FromArgb(228, 255, 255, 255)),
+            Ember = Ui.B(Ui.C(0xF0703A)), Bag = Ui.B(Ui.C(0xF6D36B)), BagLid = Ui.B(Ui.C(0xFBE7A3)), Coffee = Ui.B(Ui.C(0x7A5236));
+        static readonly Pen ChairEdge = Ui.P(Ui.C(0xA99F92), 0.8), Glass = Ui.P(Ui.C(0x1E1B1A), 1.5), GlassThin = Ui.P(Ui.C(0x1E1B1A), 0.8), Part = Ui.P(Ui.C(0x5E524C), 0.8),
+            TagEdge = Ui.P(Ui.Line, 1), Cig = Ui.P(Colors.White, 1.5), Stick = Ui.P(Ui.C(0x8A6A4A), 0.8), BagEdge = Ui.P(Ui.C(0xC79A2C), 0.9), Strap = Ui.P(Ui.C(0xC79A2C), 1.3), CupEdge = Ui.P(Ui.C(0xA99F92), 0.7);
+
+        public static readonly string[] ColorNames = { "흰색", "검정", "남색", "회색", "베이지", "카키", "빨강", "분홍", "하늘", "갈색" };
+        static readonly uint[] ColorValues = { 0xFAFAF6, 0x2B2B2E, 0x2F3B5C, 0x8E9096, 0xD9C7A6, 0x6F7550, 0xC8463C, 0xF0B6C4, 0x9CC3E6, 0x7A5A44 };
+
+        // a colour name, "#RRGGBB", or empty for the outfit's usual colour
+        public static Color TopColor(Person who)
+        {
+            string c = (who.Color ?? "").Trim();
+            int i = Array.IndexOf(ColorNames, c);
+            if (i >= 0) return Ui.C(ColorValues[i]);
+            uint v;
+            if (c.Length == 7 && c[0] == '#' && uint.TryParse(c.Substring(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out v)) return Ui.C(v);
+            switch (who.Outfit)
+            {
+                case "vest": return Ui.C(0x2F3B5C);
+                case "padding": return Ui.C(0xFAFAF6);
+                case "jacket": return Ui.C(0x3F4147);
+                case "hoodie": return Ui.C(0x9A9AA2);
+            }
+            return Ui.C(0x8FB4DC);
+        }
+        static Color Shade(Color c, double k) { return Color.FromRgb((byte)(c.R * k), (byte)(c.G * k), (byte)(c.B * k)); }
+
+        // pose: 0 walking, 1 sitting at the desk, 2 standing, 3 outside on a break, 4 stroking the cat, 5 at the desk with a coffee, 6 eating at the table
+        // doing: the break under way ("smoke", "coffee", "walk", "cat"), or empty
+        // tagAbove: the name goes above the head (for somebody whose food is below them on the screen)
+        public static void Draw(DrawingContext dc, Point pos, double heading, Person who, int pose, double gait, double anim, double scale, string say, string doing, bool tagAbove = false)
+        {
+            Color topC = TopColor(who);
+            bool vest = who.Outfit == "vest", puffy = vest || who.Outfit == "padding";
+            bool light = topC.R * 0.3 + topC.G * 0.59 + topC.B * 0.11 > 150;
+            Brush top = Ui.B(topC), sleeve = vest ? Under : top;
+            Pen edge = Ui.P(Shade(topC, light ? 0.72 : 0.6), 0.9), quilt = Ui.P(light ? Color.FromArgb(52, 0, 0, 0) : Color.FromArgb(74, 255, 255, 255), 0.9);
+            Pen sleeveEdge = vest ? Ui.P(Ui.C(0x2E2F33), 0.8) : edge;
+            double deg = heading * 180 / Math.PI, s1 = pose == 0 ? Math.Sin(gait) : 0;
+            double brx = puffy ? 9.6 : 8.8, bry = puffy ? 14.4 : 13.6, arx = who.Outfit == "padding" ? 6.2 : 5.4, ary = who.Outfit == "padding" ? 5.0 : 4.3;
+            const double hx = 2.6, hr = 7.7;
+
+            dc.PushTransform(new TranslateTransform(pos.X, pos.Y));
+            dc.PushTransform(new TranslateTransform(1.4 * scale, 2.4 * scale));
+            dc.PushTransform(new RotateTransform(deg));
+            dc.PushTransform(new ScaleTransform(scale, scale));
+            dc.DrawEllipse(Shadow, null, new Point(0, 0), brx + 1.2, bry + 1.4);
+            dc.Pop(); dc.Pop(); dc.Pop();
+
+            dc.PushTransform(new RotateTransform(deg));
+            dc.PushTransform(new ScaleTransform(scale, scale));
+            if (pose == 1 || pose == 5 || pose == 6) dc.DrawRoundedRectangle(Chair, ChairEdge, new Rect(-14.5, -10.5, 17, 21), 5, 5);
+            else
+            {
+                dc.DrawEllipse(Shoe, null, new Point(3.5 + 6 * s1, -5.2), 5, 3.1);
+                dc.DrawEllipse(Shoe, null, new Point(3.5 - 6 * s1, 5.2), 5, 3.1);
+            }
+
+            // arms: left is -Y, right is +Y
+            Point la, ra;
+            double reach = 0, bite = pose == 6 ? Math.Max(0, Math.Sin(anim * 2.3)) : 0;      // eating: the hand goes from the food to the mouth and back
+            if (pose == 6)
+            {
+                la = new Point(8.2, -8.6);
+                ra = new Point(8.2 - 1.8 * bite, 8.6 - 5.2 * bite);
+            }
+            else if (pose == 1) { la = new Point(6.5 + 0.9 * Math.Sin(anim * 10), -9.8); ra = new Point(6.5 + 0.9 * Math.Sin(anim * 10 + 2.1), 9.8); }
+            else if (pose == 5)
+            {
+                double sip = Math.Max(0, Math.Sin(anim * 0.8));       // the cup comes up for a sip now and then
+                la = new Point(6.5, -9.8);
+                ra = new Point(6.5 + 1.5 * sip, 9.8 - 4.8 * sip);
+            }
+            else if (pose == 4)
+            {
+                // one arm reaches out and strokes
+                la = new Point(0, -bry - 0.4);
+                ra = new Point(7 + 2.4 * Math.Sin(anim * 7), bry * 0.5);
+                reach = 3.5;
+            }
+            else if (pose == 3 && doing != "walk")
+            {
+                double lift = Math.Max(0, Math.Sin(anim * 0.9));      // the hand comes up to the mouth now and then
+                la = new Point(0, -bry - 0.4);
+                ra = new Point(3 + 6 * lift, bry - 0.6 - 5.5 * lift);
+            }
+            else { la = new Point(-4.5 * s1, -bry - 0.4); ra = new Point(4.5 * s1, bry + 0.4); }
+            Point lh = new Point(la.X + arx - 0.6, la.Y * 0.97), rh = new Point(ra.X + arx - 0.6 + reach, ra.Y * 0.97);
+
+            if (who.Item == "lunchbag" && pose != 6)
+            {
+                // a big lunch bag hanging from the right hand (at the table it is unpacked)
+                var bag = new Rect(rh.X - 9.5, rh.Y + 3.2, 17, 12.5);
+                dc.DrawLine(Strap, new Point(rh.X - 3.2, rh.Y), new Point(rh.X - 5.5, bag.Top + 1));
+                dc.DrawLine(Strap, new Point(rh.X + 1.6, rh.Y), new Point(rh.X + 3.4, bag.Top + 1));
+                dc.DrawRoundedRectangle(Bag, BagEdge, bag, 3.2, 3.2);
+                dc.DrawRoundedRectangle(BagLid, null, new Rect(bag.X + 2.2, bag.Y + 2.2, bag.Width - 4.4, bag.Height - 4.4), 2, 2);
+                dc.DrawLine(BagEdge, new Point(bag.X + 2.5, bag.Y + bag.Height / 2), new Point(bag.Right - 2.5, bag.Y + bag.Height / 2));
+            }
+            if (pose == 6)
+            {
+                // chopsticks
+                var tip = new Point(rh.X + 4.6 - 5.4 * bite, rh.Y - 1.2 - 2.4 * bite);
+                dc.DrawLine(Stick, new Point(rh.X - 1.5, rh.Y + 1.5), tip);
+                dc.DrawLine(Stick, new Point(rh.X - 0.4, rh.Y + 2.4), new Point(tip.X + 0.9, tip.Y + 0.9));
+            }
+            dc.DrawEllipse(Skin, null, lh, 2.5, 2.5);
+            dc.DrawEllipse(Skin, null, rh, 2.5, 2.5);
+            dc.DrawEllipse(sleeve, sleeveEdge, la, arx, ary);
+            dc.DrawEllipse(sleeve, sleeveEdge, ra, arx, ary);
+            if (who.Outfit == "padding")
+            {
+                dc.DrawLine(quilt, new Point(la.X - 0.6, la.Y - ary + 0.8), new Point(la.X - 0.6, la.Y + ary - 0.8));
+                dc.DrawLine(quilt, new Point(ra.X - 0.6, ra.Y - ary + 0.8), new Point(ra.X - 0.6, ra.Y + ary - 0.8));
+            }
+            if ((who.Item == "coffee" || doing == "coffee") && pose != 6)
+            {
+                dc.DrawEllipse(Brushes.White, CupEdge, rh, 3.3, 3.3);
+                dc.DrawEllipse(Coffee, null, rh, 2.2, 2.2);
+            }
+
+            var torso = new EllipseGeometry(new Point(0, 0), brx, bry);
+            dc.DrawGeometry(top, null, torso);
+            dc.PushClip(torso);
+            if (puffy)
+            {
+                if (vest) dc.DrawEllipse(Under, null, new Point(brx - 0.6, 0), 3.4, 4.4);        // the dark top showing at the open collar
+                foreach (double x in new[] { -5.2, -1.3, 2.6 }) dc.DrawLine(quilt, new Point(x, -bry), new Point(x, bry));
+            }
+            else if (who.Outfit == "jacket")
+            {
+                dc.DrawEllipse(Brushes.White, null, new Point(brx - 0.4, 0), 3.2, 3.4);
+                dc.DrawLine(quilt, new Point(brx - 0.2, 0), new Point(2.5, -6));
+                dc.DrawLine(quilt, new Point(brx - 0.2, 0), new Point(2.5, 6));
+            }
+            dc.Pop();
+            dc.DrawGeometry(null, edge, torso);
+
+            // head
+            bool longHair = who.Hair == "long", bob = who.Hair == "bob", perm = who.Hair == "perm", full = longHair || bob || perm;
+            if (longHair) dc.DrawEllipse(Hair, null, new Point(hx - 5.6, 0), 7.2, 8.6);                   // hair falling over the back
+            else if (bob) dc.DrawEllipse(Hair, null, new Point(hx - 1.5, 0), 8.7, 9.8);                    // a bob: full round the sides, cut at the neck
+            else if (perm)
+            {
+                // a permed bob: a ring of curls from one temple round the back to the other
+                for (int i = 0; i < 11; i++)
+                {
+                    double a = Math.PI * (0.36 + 1.28 * i / 10.0);
+                    dc.DrawEllipse(Hair, null, new Point(hx - 1.2 + 8.4 * Math.Cos(a), 9.3 * Math.Sin(a)), 3.6, 3.6);
+                }
+            }
+            else
+            {
+                dc.DrawEllipse(Skin, null, new Point(hx + 0.5, -hr), 1.7, 1.5);
+                dc.DrawEllipse(Skin, null, new Point(hx + 0.5, hr), 1.7, 1.5);
+            }
+            var head = new EllipseGeometry(new Point(hx, 0), hr, full ? hr + 0.5 : hr);
+            dc.DrawGeometry(Hair, null, head);
+            dc.PushClip(head);
+            dc.DrawEllipse(Skin, null, new Point(hx + (full ? 6.9 : 6.2), 0), full ? 4.2 : 4.6, full ? 5.4 : 6.4);
+            dc.Pop();
+            if (perm)
+            {
+                // a few curls on top
+                Point[] curls = { new Point(hx - 4.3, -3.7), new Point(hx - 4.7, 2.7), new Point(hx - 1.0, -0.5), new Point(hx - 0.7, 4.7), new Point(hx - 1.3, -5.3) };
+                foreach (Point curl in curls) dc.DrawEllipse(null, Part, curl, 1.7, 1.7);
+            }
+            else if (longHair) dc.DrawLine(Part, new Point(hx - 6.5, 0), new Point(hx + 2.6, 0));            // middle parting
+            else if (bob) dc.DrawLine(Part, new Point(hx - 5.6, 1.9), new Point(hx + 2.4, 2.7));             // parted a little to one side
+            else dc.DrawLine(Part, new Point(hx - 4.5, -2.6), new Point(hx + 1.6, -3.4));                    // side parting
+            dc.DrawEllipse(SkinDark, null, new Point(hx + hr + 0.3, 0), 1.2, 1.4);
+            if (who.Glasses)
+            {
+                double gx = hx + 5.0;
+                dc.DrawLine(Glass, new Point(gx, -5.4), new Point(gx, 5.4));
+                dc.DrawLine(GlassThin, new Point(gx, -5.4), new Point(hx + 0.8, -7.3));
+                dc.DrawLine(GlassThin, new Point(gx, 5.4), new Point(hx + 0.8, 7.3));
+            }
+            bool smoking = pose == 3 && doing == "smoke", steam = (pose == 3 || pose == 5) && doing == "coffee";
+            if (smoking)
+            {
+                dc.DrawLine(Cig, new Point(hx + hr + 0.8, 2.0), new Point(hx + hr + 5.4, 2.8));
+                dc.DrawEllipse(Ember, null, new Point(hx + hr + 5.9, 2.9), 1.0, 1.0);
+            }
+            dc.Pop(); dc.Pop();
+
+            if (smoking || steam)
+            {
+                // smoke (or steam) drifts up the screen, whichever way the person faces
+                double c = Math.Cos(heading), sn = Math.Sin(heading);
+                double lx = (smoking ? hx + hr + 6 : rh.X) * scale, ly = (smoking ? 3 : rh.Y) * scale;
+                var tip = new Point(lx * c - ly * sn, lx * sn + ly * c);
+                for (int i = 0; i < 3; i++)
+                {
+                    double ph = (anim * (smoking ? 0.33 : 0.25) + i / 3.0) % 1.0, grow = smoking ? 4.2 : 2.4;
+                    byte a = (byte)((smoking ? 120 : 80) * Math.Sin(Math.PI * ph));
+                    dc.DrawEllipse(Ui.B(Color.FromArgb(a, 150, 150, 150)), null, new Point(tip.X - 4 * ph + 2.5 * Math.Sin(ph * 6 + i), tip.Y - 24 * ph), 1.6 + grow * ph, 1.6 + grow * ph);
+                }
+            }
+            if (!string.IsNullOrEmpty(who.Name))
+            {
+                FormattedText ft = Ui.Text(who.Name, Ui.Head, 9.5, FontWeights.Bold, Ui.B(Ui.Ink));
+                var box = new Rect(Math.Round(-ft.Width / 2 - 5), Math.Round(tagAbove ? -16.5 * scale - ft.Height - 3 : 18 * scale), Math.Round(ft.Width + 10), Math.Round(ft.Height + 3));
+                dc.DrawRoundedRectangle(TagBack, TagEdge, box, 6, 6);
+                dc.DrawText(ft, new Point(box.X + 5, box.Y + 1));
+            }
+            if (!string.IsNullOrEmpty(say))
+            {
+                FormattedText ft = Ui.Text(say, Ui.Head, 10.5, FontWeights.Bold, Ui.B(Ui.Ink));
+                var box = new Rect(12, tagAbove ? -64 : -42, Math.Round(ft.Width + 14), Math.Round(ft.Height + 8));
+                dc.DrawRoundedRectangle(Brushes.White, TagEdge, box, 9, 9);
+                dc.DrawText(ft, new Point(box.X + 7, box.Y + 4));
+            }
+            dc.Pop();
+        }
+
+        // two people out for a smoke together, as they stand outside, for checking the drawing
+        public static void SavePair(string path)
+        {
+            var one = new Person { Name = "조끼", Outfit = "vest", Glasses = true };
+            var two = new Person { Name = "파마", Outfit = "vest", Hair = "perm", Color = "카키" };
+            const double zoom = 2;
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                dc.DrawRectangle(Ui.B(Ui.C(0xFDEFE6)), null, new Rect(0, 0, 240, 360));
+                dc.PushTransform(new ScaleTransform(zoom, zoom));
+                Draw(dc, new Point(60, 40 + PersonSim.OutGap), -Math.PI / 2, one, 3, 0, 1.2, PeopleLayer.Scale, null, "smoke");
+                Draw(dc, new Point(60, 40), Math.PI / 2, two, 3, 0, 2.9, PeopleLayer.Scale, "담배 타임~", "smoke");
+                dc.Pop();
+            }
+            var rtb = new RenderTargetBitmap(240, 360, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(dv);
+            var enc = new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(rtb));
+            using (var fs = File.Create(path)) enc.Save(fs);
+        }
+
+        // every pose of three sample people, for checking the drawing
+        public static void SaveSheet(string path)
+        {
+            Person[] who =
+            {
+                new Person { Name = "조끼", Outfit = "vest", Glasses = true },
+                new Person { Name = "패딩", Outfit = "padding", Hair = "long", Item = "lunchbag" },
+                new Person { Name = "단발", Outfit = "shirt", Hair = "bob" },
+                new Person { Name = "파마", Outfit = "vest", Hair = "perm", Color = "카키" },
+            };
+            string[] outside = { "smoke", "walk", "coffee", "smoke" };
+            const int cell = 150;
+            int w = cell * 7, h = cell * who.Length;
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                dc.DrawRectangle(Ui.B(Ui.C(0xFDEFE6)), null, new Rect(0, 0, w, h));
+                for (int r = 0; r < who.Length; r++)
+                    for (int pose = 0; pose < 7; pose++)
+                        Draw(dc, new Point(64 + pose * cell, 62 + r * cell), pose == 0 ? 0.5 : (pose == 3 ? Math.PI : 0), who[r], pose, 1.2, pose == 6 ? 0.5 + r * 0.3 : 1.4, 2.2,
+                            pose == 3 && r == 0 ? "담배 타임~" : null, pose == 3 ? outside[r] : pose == 5 ? "coffee" : "");
+            }
+            var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(dv);
+            var enc = new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(rtb));
+            using (var fs = File.Create(path)) enc.Save(fs);
+        }
+    }
+
+    // The table everybody eats at: where it stands, who sits where, and how to reach a seat without walking across it.
+    class LunchSpot
+    {
+        public const double Pitch = 50, Depth = 50, Sit = 12;       // room per seat along the table, how deep the table is, how far a seat is from its edge
+        public int Room = -1;
+        public Rect Table, Bounds;                                  // Bounds: the floor of the room the table stands in
+        public readonly List<Point> Seats = new List<Point>();
+        public readonly List<double> Facing = new List<double>();
+        public readonly List<bool> Boxed = new List<bool>();        // true for somebody who brings a lunch box from home
+        static readonly string[] Words = { "식당", "탕비", "라운지", "휴게", "카페", "회의", "lounge", "cafe", "kitchen", "dining", "canteen", "meeting" };
+        static readonly Brush Wood = Ui.B(Ui.C(0xE9CDA6)), Shade = Ui.B(Color.FromArgb(38, 60, 40, 20)), Tray = Ui.B(Ui.C(0xF5F2EC)), Box = Ui.B(Ui.C(0xF6D36B)), Rice = Ui.B(Ui.C(0xFFFDF8)),
+            Soup = Ui.B(Ui.C(0xD98B4A)), Green = Ui.B(Ui.C(0x8DB36B)), Red = Ui.B(Ui.C(0xD9583B)), Egg = Ui.B(Ui.C(0xF2CF63)), Pot = Ui.B(Ui.C(0x4A4744)), Stew = Ui.B(Ui.C(0xD5653A));
+        static readonly Pen WoodEdge = Ui.P(Ui.C(0xB98F63), 1.2), Grain = Ui.P(Color.FromArgb(70, 185, 143, 99), 0.8), TrayEdge = Ui.P(Ui.C(0xBDB5A8), 0.8), BoxEdge = Ui.P(Ui.C(0xC79A2C), 0.9),
+            BowlEdge = Ui.P(Ui.C(0xA99F92), 0.7);
+
+        // "11:30", "1130", "11" or "11시 30분" as minutes after midnight
+        public static bool ParseTime(string text, out int minutes)
+        {
+            minutes = -1;
+            string s = (text ?? "").Replace("시", ":").Replace("분", "").Replace(" ", "");
+            if (s.EndsWith(":")) s += "00";
+            int h, m = 0, colon = s.IndexOf(':');
+            if (colon < 0)
+            {
+                if (s.Length == 0 || s.Length > 4 || !int.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out h)) return false;
+                if (s.Length > 2) { m = h % 100; h /= 100; }
+            }
+            else if (!int.TryParse(s.Substring(0, colon), NumberStyles.None, CultureInfo.InvariantCulture, out h)
+                || !int.TryParse(s.Substring(colon + 1), NumberStyles.None, CultureInfo.InvariantCulture, out m)) return false;
+            if (h > 23 || m > 59) return false;
+            minutes = h * 60 + m;
+            return true;
+        }
+
+        // "11:30-12:00" (or with ~); false when it is not a span of time
+        public static bool ParseSpan(string text, out int from, out int to)
+        {
+            from = to = -1;
+            string[] parts = (text ?? "").Split(new[] { '-', '~' }, StringSplitOptions.RemoveEmptyEntries);
+            return parts.Length == 2 && ParseTime(parts[0], out from) && ParseTime(parts[1], out to) && from != to;
+        }
+
+        public static string TimeText(int minutes) { return (minutes / 60) + ":" + (minutes % 60).ToString("00"); }
+
+        public static bool On(int from, int to, DateTime now)
+        {
+            double m = now.TimeOfDay.TotalMinutes;
+            return from < to ? m >= from && m < to : m >= from || m < to;
+        }
+
+        static double FloorTop(CatMap map, int i)
+        {
+            Rect r = map.Rooms[i];
+            return i < map.Floor.Count ? Store.Clamp(map.Floor[i], r.Top, r.Bottom) : r.Top;
+        }
+
+        // Picks the room (the one asked for; otherwise one where the table covers no folders, a lounge or a canteen
+        // first) and lays the table: people sit along both long sides, in the order they are listed.
+        public static LunchSpot Make(CatMap map, IList<PersonSim> sims, string roomName)
+        {
+            if (map == null || !map.Valid || sims.Count == 0) return null;
+            int n = sims.Count, perSide = (n + 1) / 2, best = 0;
+            double len = perSide * Pitch + 12, half = Depth / 2 + Sit + 40, bestScore = double.MinValue;
+            string want = (roomName ?? "").Trim();
+            for (int i = 0; i < map.Rooms.Count; i++)
+            {
+                Rect r = map.Rooms[i];
+                double free = r.Bottom - FloorTop(map, i);
+                double lack = Math.Max(0, 2 * half - 14 - free) + Math.Max(0, len + 16 - r.Width);     // how far the table would reach over the folders or the walls
+                double score = Math.Min(free, 400) * 0.5 + Math.Min(r.Width, 600) * 0.1 - 8 * lack;
+                string name = (map.Names[i] ?? "").ToLowerInvariant();
+                if (Words.Any(w => name.Contains(w))) score += 300;                        // sounds like the place to eat
+                if (want.Length > 0 && string.Equals(name.Trim(), want.ToLowerInvariant(), StringComparison.Ordinal)) score += 1000000;
+                if (score > bestScore) { bestScore = score; best = i; }
+            }
+            Rect room = map.Rooms[best];
+            var spot = new LunchSpot { Room = best, Bounds = room };
+            double top = FloorTop(map, best);
+            // in the middle of the free floor; with width to spare a little to the left, clear of the furniture in the corner
+            double cx = room.Left + (room.Width >= len + 110 ? (room.Width - 76) / 2 : room.Width / 2);
+            double cy = room.Bottom - top >= 2 * half + 8 ? (top + room.Bottom) / 2 : room.Bottom - half + 14;
+            cy = Math.Max(cy, room.Top + Math.Min(half, room.Height / 2));
+            spot.Table = new Rect(Math.Round(cx - len / 2), Math.Round(cy - Depth / 2), len, Depth);
+            for (int i = 0; i < n; i++)
+            {
+                bool up = i % 2 == 0;       // the upper side of the table
+                spot.Seats.Add(new Point(spot.Table.Left + 6 + Pitch * (i / 2 + 0.5), up ? spot.Table.Top - Sit : spot.Table.Bottom + Sit));
+                spot.Facing.Add(up ? Math.PI / 2 : -Math.PI / 2);
+                spot.Boxed.Add(sims[i].Who.Item == "lunchbag");
+            }
+            return spot;
+        }
+
+        // the way from a point in the room to a seat: round the end of the table when the seat is on the far side
+        public List<Point> Approach(Point from, int seat)
+        {
+            var way = new List<Point>();
+            Point s = Seats[seat];
+            bool up = s.Y < Table.Top, fromUp = from.Y < Table.Top + Table.Height / 2;
+            double behind = Store.Clamp(up ? s.Y - 22 : s.Y + 22, Bounds.Top - 8, Bounds.Bottom + 8);
+            if (up != fromUp)
+            {
+                bool left = s.X - Table.Left < Table.Right - s.X;
+                double endX = Store.Clamp(left ? Table.Left - 26 : Table.Right + 26, Bounds.Left - 8, Bounds.Right + 8);
+                double near = Store.Clamp(fromUp ? Table.Top - Sit - 44 : Table.Bottom + Sit + 44, Bounds.Top - 8, Bounds.Bottom + 8);
+                way.Add(new Point(endX, near));
+                way.Add(new Point(endX, behind));
+            }
+            way.Add(new Point(s.X, behind));
+            way.Add(s);
+            return way;
+        }
+
+        // and back from the seat towards that point (the point itself is not included)
+        public List<Point> Leave(Point to, int seat)
+        {
+            List<Point> way = Approach(to, seat);
+            way.Reverse();
+            way.RemoveAt(0);
+            return way;
+        }
+
+        public void Draw(DrawingContext dc, double show, double anim)
+        {
+            if (show <= 0.01) return;
+            dc.PushOpacity(Math.Min(1, show));
+            dc.DrawRoundedRectangle(Shade, null, new Rect(Table.X + 2, Table.Y + 4, Table.Width, Table.Height), 10, 10);
+            dc.DrawRoundedRectangle(Wood, WoodEdge, Table, 9, 9);
+            dc.DrawRoundedRectangle(null, Grain, new Rect(Table.X + 3.5, Table.Y + 3.5, Table.Width - 7, Table.Height - 7), 6, 6);
+            double cy = Table.Top + Table.Height / 2;
+            for (int i = 0; i < Seats.Count; i++)
+            {
+                double x = Seats[i].X, y = Seats[i].Y < Table.Top ? Table.Top + 11.5 : Table.Bottom - 11.5;
+                if (Boxed[i])
+                {
+                    // a lunch box from home: rice on one side, the rest on the other
+                    var a = new Rect(x - 16, y - 8, 17, 16);
+                    var b = new Rect(x + 2, y - 7.5, 14.5, 15);
+                    dc.DrawRoundedRectangle(Box, BoxEdge, a, 3, 3);
+                    dc.DrawRoundedRectangle(Rice, null, new Rect(a.X + 2.2, a.Y + 2.2, a.Width - 4.4, a.Height - 4.4), 2, 2);
+                    dc.DrawEllipse(Red, null, new Point(a.X + a.Width / 2, a.Y + a.Height / 2), 1.7, 1.7);
+                    dc.DrawRoundedRectangle(Box, BoxEdge, b, 3, 3);
+                    dc.DrawEllipse(Egg, BowlEdge, new Point(b.X + 4.6, b.Y + 4.8), 2.6, 2.6);
+                    dc.DrawEllipse(Green, null, new Point(b.X + 10, b.Y + 5.2), 2.5, 2.5);
+                    dc.DrawEllipse(Soup, null, new Point(b.X + 7.2, b.Y + 10.6), 2.7, 2.3);
+                }
+                else
+                {
+                    // a tray: rice, soup and two side dishes
+                    dc.DrawRoundedRectangle(Tray, TrayEdge, new Rect(x - 15, y - 8, 30, 16), 3.5, 3.5);
+                    dc.DrawEllipse(Rice, BowlEdge, new Point(x - 8.2, y), 4.6, 4.6);
+                    dc.DrawEllipse(Soup, BowlEdge, new Point(x + 2.2, y), 4.6, 4.6);
+                    dc.DrawEllipse(Green, null, new Point(x + 10.8, y - 3.7), 2.4, 2.4);
+                    dc.DrawEllipse(Red, null, new Point(x + 10.8, y + 3.7), 2.4, 2.4);
+                }
+            }
+            // dishes to share down the middle, and a pot between the seats
+            int perSide = (Seats.Count + 1) / 2;
+            for (int k = 0; k < perSide; k++)
+            {
+                double x = Table.Left + 6 + Pitch * (k + 0.5);
+                dc.DrawEllipse(Brushes.White, BowlEdge, new Point(x, cy), 4.5, 4.5);
+                dc.DrawEllipse(k % 3 == 0 ? Red : k % 3 == 1 ? Egg : Green, null, new Point(x, cy), 3, 3);
+                if (k + 1 >= perSide) continue;
+                var pot = new Point(x + Pitch / 2, cy);
+                dc.DrawEllipse(Pot, null, pot, 7.4, 7.4);
+                dc.DrawEllipse(Stew, null, pot, 5.6, 5.6);
+                dc.DrawEllipse(Green, null, new Point(pot.X - 1.6, pot.Y - 1.2), 1.5, 1.5);
+                dc.DrawEllipse(Rice, null, new Point(pot.X + 1.8, pot.Y + 1.4), 1.5, 1.2);
+                for (int i = 0; i < 3; i++)
+                {
+                    double ph = (anim * 0.3 + i / 3.0 + k * 0.17) % 1.0;
+                    byte alpha = (byte)(120 * Math.Sin(Math.PI * ph));
+                    dc.DrawEllipse(Ui.B(Color.FromArgb(alpha, 255, 255, 255)), null, new Point(pot.X + 2.5 * Math.Sin(ph * 6 + i), pot.Y - 5 - 18 * ph), 2 + 3 * ph, 2 + 3 * ph);
+                }
+            }
+            dc.Pop();
+        }
+    }
+
+    // One coworker: works at a desk, wanders from room to room, and takes a break when the clock says so:
+    // a smoke or some air outside, a coffee at the desk, a visit to the cat. Several kinds take turns.
+    class PersonSim
+    {
+        enum Mode { Desk, Walk, Visit, Out, Sip, Pet, Lunch }
+        static readonly string[] KindNames = { "coffee", "smoke", "walk", "cat" };
+
+        public readonly Person Who;
+        public readonly int Index;
+        public Point Pos;
+        public double Heading, Gait, Anim, SayT;
+        public string Say = "", Doing = "";     // Doing: the break under way, or empty
+        public int Rank;                        // how many people before this one sit in the same room
+        public int OutRank, OutMates;           // place among the people who go outside, and how many of them there are
+        public LunchSpot Lunch;                 // the table everybody eats at (set by the layer)
+        readonly Random rnd;
+        readonly List<string> kinds;
+        readonly List<Point> path = new List<Point>();
+        Mode mode = Mode.Desk, then = Mode.Desk;
+        double t, dur = 20, retry;
+        int room = -1, home = -1, dest = -1, hops, forcedCount;
+        bool placed, wasOut, onBreak, lunching;
+        DateTime forcedUntil = DateTime.MinValue;
+        string forcedKind = "";
+
+        public PersonSim(Person who, int index, int seed)
+        {
+            Who = who;
+            Index = index;
+            kinds = Kinds(who);
+            rnd = seed < 0 ? new Random() : new Random(seed);
+        }
+
+        public string ModeName { get { return mode.ToString(); } }
+        public bool Moving { get { return mode == Mode.Walk || mode == Mode.Pet; } }
+        public int Pose
+        {
+            get
+            {
+                switch (mode)
+                {
+                    case Mode.Walk: return 0;
+                    case Mode.Desk: return 1;
+                    case Mode.Out: return 3;
+                    case Mode.Pet: return 4;
+                    case Mode.Sip: return 5;
+                    case Mode.Lunch: return 6;
+                }
+                return 2;
+            }
+        }
+        public void Reset() { placed = false; }
+        public bool GoesOut { get { return kinds.Contains("smoke") || kinds.Contains("walk"); } }
+        public bool AtLunch { get { return lunching; } }        // on the way to the table, or at it
+        bool HasSeat(CatMap map) { return Lunch != null && Index < Lunch.Seats.Count && Lunch.Room >= 0 && Lunch.Room < map.Rooms.Count; }
+
+        // the kinds of break somebody takes; "cat,coffee" means the two take turns
+        public static List<string> Kinds(Person w)
+        {
+            var list = new List<string>();
+            foreach (string part in (w.Break ?? "").Split(',', '+', '/', ' '))
+            {
+                string k = part.Trim().ToLowerInvariant();
+                if (Array.IndexOf(KindNames, k) >= 0 && !list.Contains(k)) list.Add(k);
+            }
+            return list;
+        }
+
+        // breaks come round by the clock: with 60 and 5 that is ten to the hour until five to
+        static bool Window(Person w, DateTime now)
+        {
+            if (w.BreakFor <= 0) return false;
+            double every = Math.Max(1, w.BreakEvery), length = Math.Min(w.BreakFor, every * 0.9);
+            double start = Math.Min(every * 5 / 6, every - length);
+            double m = now.TimeOfDay.TotalMinutes % every;
+            return m >= start && m < start + length;
+        }
+        public static bool InBreak(Person w, DateTime now) { return Kinds(w).Count > 0 && Window(w, now); }
+
+        // which kind it is this time round: with two kinds and a break every hour they swap every hour
+        public static string KindAt(Person w, DateTime now)
+        {
+            List<string> list = Kinds(w);
+            if (list.Count == 0) return "";
+            long round = (long)Math.Floor(now.TimeOfDay.TotalMinutes / Math.Max(1, w.BreakEvery));
+            return list[(int)(round % list.Count)];
+        }
+
+        // "take a break now": each press sends them on the next kind
+        public void ForceBreak(DateTime now)
+        {
+            if (kinds.Count == 0) return;
+            forcedKind = kinds[forcedCount++ % kinds.Count];
+            forcedUntil = now.AddMinutes(Math.Max(0.5, Who.BreakFor));
+            onBreak = false;
+        }
+
+        public static int HomeRoom(Person w, int index, CatMap map)
+        {
+            string want = (w.Room ?? "").Trim();
+            if (want.Length > 0)
+                for (int i = 0; i < map.Names.Count; i++)
+                    if (string.Equals(map.Names[i], want, StringComparison.OrdinalIgnoreCase)) return i;
+            return index % map.Rooms.Count;
+        }
+
+        static double Norm(double a)
+        {
+            while (a > Math.PI) a -= 2 * Math.PI;
+            while (a < -Math.PI) a += 2 * Math.PI;
+            return a;
+        }
+        void Turn(double want, double dt) { Heading = Norm(Heading + Store.Clamp(Norm(want - Heading), -5 * dt, 5 * dt)); }
+        Point Seat(CatMap map) { Point p = map.Seats[home]; return new Point(Math.Max(map.Rooms[home].Left, p.X - 34 * Rank), p.Y); }
+        public const double OutGap = 62;        // between people standing outside
+        Point OutSpot(CatMap map) { Point o = map.Outside; return new Point(o.X, o.Y - OutGap * OutRank); }
+        void Speak(string text) { Say = text; SayT = 2.6; }
+        bool Wanders { get { return Who.Habit == "wander"; } }
+        double DeskTime() { return Wanders ? 3 + rnd.NextDouble() * 6 : 20 + rnd.NextDouble() * 45; }
+
+        public void Settle(CatMap map)
+        {
+            if (placed && home >= 0 && home < map.Rooms.Count) return;
+            home = HomeRoom(Who, Index, map);
+            path.Clear();
+            placed = true;
+            if (mode == Mode.Out) { Pos = OutSpot(map); return; }
+            if (mode == Mode.Lunch && HasSeat(map))
+            {
+                // the window changed size during lunch: stay at the table
+                room = Lunch.Room;
+                Pos = Lunch.Seats[Index];
+                Heading = Lunch.Facing[Index];
+                return;
+            }
+            mode = Mode.Desk;
+            then = Mode.Desk;
+            Doing = "";
+            onBreak = false;
+            lunching = false;
+            hops = 0;
+            room = home;
+            Pos = Seat(map);
+            Heading = 0;
+            t = 0;
+            dur = Wanders ? 3 + rnd.NextDouble() * 5 : 12 + rnd.NextDouble() * 30;
+        }
+
+        void SetPath(List<Point> way, int to, Mode after)
+        {
+            path.Clear();
+            path.AddRange(way);
+            dest = to;
+            then = after;
+            mode = Mode.Walk;
+            t = 0;
+        }
+
+        // off to some other room, picked at random
+        void Stroll(CatMap map)
+        {
+            int n = map.Rooms.Count, b = room;
+            if (n > 1) { b = rnd.Next(n - 1); if (b >= room) b++; }
+            Rect r = map.Rooms[b];
+            var target = new Point(r.X + rnd.NextDouble() * r.Width, r.Y + r.Height * (0.3 + 0.7 * rnd.NextDouble()));
+            hops++;
+            SetPath(map.Way(room, b, target), b, Mode.Visit);
+        }
+
+        void GoHome(CatMap map, Mode after) { SetPath(map.Way(room, home, Seat(map)), home, after); }
+
+        void GoOut(CatMap map, string kind)
+        {
+            SetPath(map.WayOut(room, OutSpot(map)), room, Mode.Out);
+            Speak(kind == "smoke" ? "담배 타임~" : "바람 쐬고 올게요~");
+        }
+
+        void GoIn(CatMap map)
+        {
+            List<Point> back = map.WayOut(home, OutSpot(map));
+            back.Reverse();
+            back.RemoveAt(0);
+            back.Add(Seat(map));
+            SetPath(back, home, Mode.Desk);
+            wasOut = true;
+            Doing = "";
+        }
+
+        // where to stand to reach the cat: beside it, inside the room
+        static Point PetSpot(Rect r, Point c)
+        {
+            const double d = 31;
+            Point[] tries = { new Point(c.X - d, c.Y), new Point(c.X + d, c.Y), new Point(c.X, c.Y + d), new Point(c.X, c.Y - d) };
+            foreach (Point p in tries) if (r.Contains(p)) return p;
+            return new Point(Store.Clamp(c.X - d, r.Left, r.Right), Store.Clamp(c.Y, r.Top, r.Bottom));
+        }
+
+        // false when the break cannot start just yet (the cat is between rooms)
+        bool StartBreak(string kind, CatMap map, CatLayer cat)
+        {
+            if (kind == "cat" && (cat == null || !cat.Active)) kind = "coffee";       // no cat about
+            if (kind == "cat")
+            {
+                int cr = cat.RoomAt();
+                if (cr < 0 || cr >= map.Rooms.Count || !cat.Hold(3)) return false;
+                SetPath(map.Way(room, cr, PetSpot(map.Rooms[cr], cat.Pos)), cr, Mode.Pet);
+                Speak("야옹아~");
+            }
+            else if (kind == "coffee")
+            {
+                if (mode == Mode.Desk) { mode = Mode.Sip; t = 0; Speak("커피 한 잔~"); }
+                else GoHome(map, Mode.Sip);
+            }
+            else GoOut(map, kind);
+            Doing = kind;
+            onBreak = true;
+            return true;
+        }
+
+        // everybody to the table, from wherever they are
+        void GoLunch(CatMap map)
+        {
+            var way = new List<Point>();
+            int from = room;
+            Point entry = Pos;
+            if (mode == Mode.Out)
+            {
+                // in through the entrance first
+                List<Point> back = map.WayOut(home, OutSpot(map));
+                back.Reverse();
+                back.RemoveAt(0);
+                way.AddRange(back);
+                from = home;
+                entry = map.DoorIn[home];
+            }
+            if (from != Lunch.Room)
+            {
+                entry = map.DoorIn[Lunch.Room];
+                way.AddRange(map.Way(from, Lunch.Room, entry));
+            }
+            way.AddRange(Lunch.Approach(entry, Index));
+            SetPath(way, Lunch.Room, Mode.Lunch);
+            lunching = true;
+            wasOut = false;
+            Doing = "";
+            if (rnd.NextDouble() < 0.6) Speak(Who.Item == "lunchbag" ? "도시락 먹자~♪" : "밥 먹으러 가요~");
+        }
+
+        // back to work
+        void LeaveLunch(CatMap map)
+        {
+            lunching = false;
+            var way = new List<Point>();
+            if (HasSeat(map) && room == Lunch.Room) way.AddRange(Lunch.Leave(home == room ? Seat(map) : map.DoorIn[room], Index));
+            if (home == room) way.Add(Seat(map));
+            else way.AddRange(map.Way(room, home, Seat(map)));
+            SetPath(way, home, Mode.Desk);
+            if (rnd.NextDouble() < 0.5) Speak("잘 먹었습니다~");
+        }
+
+        // for a still picture: already at the table
+        public void SitAtLunch(CatMap map)
+        {
+            Settle(map);
+            if (!HasSeat(map)) return;
+            path.Clear();
+            mode = Mode.Lunch;
+            lunching = true;
+            Doing = "";
+            room = Lunch.Room;
+            Pos = Lunch.Seats[Index];
+            Heading = Lunch.Facing[Index];
+        }
+
+        public void EndLunch()
+        {
+            if (mode == Mode.Lunch) mode = Mode.Desk;
+            lunching = false;
+            placed = false;
+        }
+
+        void Arrive()
+        {
+            room = dest;
+            mode = then;
+            t = 0;
+            switch (mode)
+            {
+                case Mode.Desk:
+                    dur = DeskTime();
+                    hops = 0;
+                    if (wasOut) { wasOut = false; Speak("복귀!"); }
+                    break;
+                case Mode.Visit:
+                    dur = Wanders ? 2.5 + rnd.NextDouble() * 6 : 4 + rnd.NextDouble() * 8;
+                    if (rnd.NextDouble() < 0.14) Speak(Who.Item == "lunchbag" ? "도시락~♪" : "안녕하세요~");
+                    break;
+                case Mode.Sip:
+                    Speak("커피 한 잔~");
+                    break;
+                case Mode.Pet:
+                    Speak("쓰담쓰담~");
+                    break;
+                case Mode.Lunch:
+                    if (Lunch != null && Index < Lunch.Seats.Count) Pos = Lunch.Seats[Index];
+                    if (rnd.NextDouble() < 0.7) Speak(LunchWords[rnd.Next(LunchWords.Length)]);
+                    break;
+            }
+        }
+        static readonly string[] LunchWords = { "잘 먹겠습니다~", "맛있겠다~", "배고팠어요~", "오늘 메뉴 좋네요" };
+
+        // lunchNow: it is the time everybody eats together
+        public void Step(double dt, DateTime now, CatMap map, CatLayer cat, bool lunchNow)
+        {
+            if (map == null || !map.Valid) return;
+            Settle(map);
+            if (dt > 0.1) dt = 0.1;
+            t += dt;
+            Anim += dt;
+            if (SayT > 0) SayT -= dt;
+            if (retry > 0) retry -= dt;
+            bool forced = now < forcedUntil;
+            bool breakNow = forced || (kinds.Count > 0 && Window(Who, now));
+            if (!breakNow) onBreak = false;
+            bool eat = lunchNow && HasSeat(map);
+            bool due = breakNow && !onBreak && !eat;       // no breaks during lunch
+            if (eat && !lunching && mode != Mode.Walk) GoLunch(map);      // somebody who is walking gets there first
+            switch (mode)
+            {
+                case Mode.Walk:
+                    if (then == Mode.Pet && cat != null) cat.Hold(2);          // the cat waits for its visitor
+                    if (path.Count == 0) { Arrive(); break; }
+                    Vector d = path[0] - Pos;
+                    double dist = d.Length;
+                    if (dist < 2.5) { path.RemoveAt(0); break; }
+                    Heading = Norm(Heading + Store.Clamp(Norm(Math.Atan2(d.Y, d.X) - Heading), -9 * dt, 9 * dt));
+                    double step = Math.Min((Wanders ? 46 : 54) * dt, dist);
+                    Pos = new Point(Pos.X + d.X / dist * step, Pos.Y + d.Y / dist * step);
+                    Gait += step * 0.2;
+                    break;
+                case Mode.Desk:
+                case Mode.Visit:
+                    if (mode == Mode.Desk) Turn(0, dt);
+                    if (due)
+                    {
+                        if (retry <= 0 && !StartBreak(forced ? forcedKind : KindAt(Who, now), map, cat)) retry = 1;
+                    }
+                    else if (t >= dur)
+                    {
+                        // from the desk: off on a round of one to three rooms; someone who wanders hardly ever goes back
+                        if (mode == Mode.Desk || (Wanders ? rnd.NextDouble() < 0.75 : hops < 3 && rnd.NextDouble() < 0.55)) Stroll(map);
+                        else GoHome(map, Mode.Desk);
+                    }
+                    break;
+                case Mode.Out:
+                    // those who go out at the same time stand in pairs, turned to each other
+                    Turn(OutRank % 2 == 1 ? Math.PI / 2 : (OutRank + 1 < OutMates ? -Math.PI / 2 : Math.PI), dt);
+                    if (!breakNow && t > 2) GoIn(map);
+                    break;
+                case Mode.Sip:
+                    Turn(0, dt);
+                    if (!breakNow && t > 4)
+                    {
+                        mode = Mode.Desk;
+                        Doing = "";
+                        t = 0;
+                        dur = DeskTime();
+                    }
+                    break;
+                case Mode.Pet:
+                    bool there = cat != null && cat.Active && (cat.Pos - Pos).Length < 80;
+                    if (there)
+                    {
+                        cat.Hold(1);
+                        cat.Pet();
+                        Vector to = cat.Pos - Pos;
+                        Turn(Math.Atan2(to.Y, to.X), dt);
+                    }
+                    if (!there || (!breakNow && t > 6))
+                    {
+                        Doing = "";
+                        GoHome(map, Mode.Desk);
+                    }
+                    break;
+                case Mode.Lunch:
+                    if (HasSeat(map))
+                    {
+                        Pos = Lunch.Seats[Index];
+                        Turn(Lunch.Facing[Index], dt);
+                    }
+                    if (!eat && t > 3) LeaveLunch(map);
+                    break;
+            }
+        }
+    }
+
+    class PeopleLayer : FrameworkElement
+    {
+        public const double Scale = 1.3;
+        public readonly List<PersonSim> Sims = new List<PersonSim>();
+        public CatMap Map;
+        public CatLayer Cat;        // so that people can find the cat
+        public LunchSpot Lunch;     // the table, once the rooms are known
+        public bool Active;
+        int lunchFrom = -1, lunchTo = -1;       // minutes after midnight; -1: nobody eats together
+        string lunchRoom = "";
+        DateTime lunchForced = DateTime.MinValue;
+        double tableShow, steam;
+
+        public PeopleLayer() { IsHitTestVisible = false; }
+
+        public void SetPeople(IList<Person> people, int seed)
+        {
+            Sims.Clear();
+            for (int i = 0; i < people.Count; i++) Sims.Add(new PersonSim(people[i], i, seed < 0 ? -1 : seed + i));
+            tableShow = 0;
+            Arrange();
+        }
+
+        public void SetMap(CatMap m)
+        {
+            if (m != null && m.Same(Map))
+            {
+                // the same rooms: only how far down the folders reach may have changed, and with it the best place for the table
+                if (!m.Floor.SequenceEqual(Map.Floor) && !Sims.Any(x => x.AtLunch))
+                {
+                    Map = m;
+                    SetSpot();
+                    InvalidateVisual();
+                }
+                return;
+            }
+            Map = m;
+            Arrange();
+        }
+
+        // when everybody eats together ("11:30-12:00", or empty for never) and in which room (empty: wherever there is room)
+        public void SetLunch(string span, string room)
+        {
+            if (!LunchSpot.ParseSpan(span, out lunchFrom, out lunchTo)) lunchFrom = lunchTo = -1;
+            lunchRoom = room ?? "";
+            SetSpot();
+            InvalidateVisual();
+        }
+
+        void SetSpot()
+        {
+            Lunch = Map != null && Map.Valid ? LunchSpot.Make(Map, Sims, lunchRoom) : null;
+            foreach (PersonSim s in Sims) s.Lunch = Lunch;
+        }
+
+        public bool LunchNow(DateTime now)
+        {
+            return Lunch != null && (now < lunchForced || (lunchFrom >= 0 && LunchSpot.On(lunchFrom, lunchTo, now)));
+        }
+
+        // "eat now", for a look at it
+        public void ForceLunch(double minutes) { lunchForced = DateTime.Now.AddMinutes(minutes); }
+
+        // for a still picture: everybody at the table, or back at work
+        public void ShowLunch(bool on)
+        {
+            if (on && Lunch != null && Map != null && Map.Valid)
+            {
+                foreach (PersonSim s in Sims) s.SitAtLunch(Map);
+                tableShow = 1;
+            }
+            else
+            {
+                tableShow = 0;
+                foreach (PersonSim s in Sims) s.EndLunch();
+            }
+            InvalidateVisual();
+        }
+
+        // people who share a room sit side by side; everyone goes back to where they belong
+        void Arrange()
+        {
+            if (Map != null && Map.Valid)
+            {
+                var count = new Dictionary<int, int>();
+                foreach (PersonSim s in Sims)
+                {
+                    int home = PersonSim.HomeRoom(s.Who, s.Index, Map), n;
+                    count.TryGetValue(home, out n);
+                    s.Rank = n;
+                    count[home] = n + 1;
+                }
+            }
+            int outside = 0;
+            foreach (PersonSim s in Sims) s.OutRank = s.GoesOut ? outside++ : 0;
+            foreach (PersonSim s in Sims) s.OutMates = outside;
+            SetSpot();
+            foreach (PersonSim s in Sims) s.Reset();
+            InvalidateVisual();
+        }
+
+        public void ForceBreak(int index)
+        {
+            if (index >= 0 && index < Sims.Count) Sims[index].ForceBreak(DateTime.Now);
+        }
+
+        // One tick of the window's animation clock. Returns true while somebody is walking.
+        // People at their desks (or eating) only fidget, so they are redrawn on the slow frames only.
+        public bool Tick(double dt, bool slowFrame)
+        {
+            if (!Active || Sims.Count == 0) return false;
+            bool moving = false, anyone = false;
+            DateTime clock = DateTime.Now;
+            bool lunch = LunchNow(clock);
+            foreach (PersonSim s in Sims)
+            {
+                s.Step(dt, clock, Map, Cat, lunch);
+                if (s.Moving || s.SayT > 0) moving = true;
+                if (s.AtLunch) anyone = true;
+            }
+            // the table is laid when lunch begins and cleared once the last one has got up
+            double want = lunch || anyone ? 1 : 0, d = Math.Min(dt, 0.1);
+            if (tableShow != want)
+            {
+                tableShow = Store.Clamp(tableShow + (want > tableShow ? 2.5 : -1.2) * d, 0, 1);
+                moving = true;
+            }
+            steam += d;
+            if (moving || slowFrame) InvalidateVisual();
+            return moving;
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            if (Map == null || !Map.Valid) return;
+            foreach (PersonSim s in Sims) s.Settle(Map);
+            if (Lunch != null) Lunch.Draw(dc, tableShow, steam);
+            foreach (PersonSim s in Sims.OrderBy(x => x.Pos.Y))
+                PersonArt.Draw(dc, s.Pos, s.Heading, s.Who, s.Pose, s.Gait, s.Anim + s.Index * 1.3, Scale, s.SayT > 0 ? s.Say : null, s.Doing, s.Pose == 6 && s.Heading > 0);
+        }
+    }
+
+    // ------------------------------------------------------------------ coworker dialog
+    class PersonDialog : Window
+    {
+        static readonly string[] HairKeys = { "short", "bob", "perm", "long" }, HairLabels = { "짧은 머리", "단발머리", "파마 단발머리", "긴 머리" };
+        static readonly string[] OutfitKeys = { "shirt", "vest", "padding", "jacket", "hoodie" }, OutfitLabels = { "셔츠", "패딩 조끼", "패딩 점퍼", "재킷", "후드" };
+        static readonly string[] ItemKeys = { "", "lunchbag", "coffee" }, ItemLabels = { "없음", "큰 도시락 가방", "커피" };
+        static readonly string[] HabitKeys = { "desk", "wander" }, HabitLabels = { "자리에서 일하다 가끔 돌아다님", "계속 돌아다님" };
+        static readonly string[] BreakKeys = { "none", "coffee", "smoke", "walk", "cat", "cat,coffee" };
+        static readonly string[] BreakLabels = { "따로 쉬지 않음", "자리에서 커피 마시기", "밖에 나가 담배 피우기", "밖에 나가 바람 쐬기", "고양이 쓰다듬기", "고양이 쓰다듬기 ↔ 커피 (번갈아)" };
+        readonly List<string> restKeys = new List<string>(BreakKeys);
+
+        readonly TextBox name, every, length;
+        readonly ComboBox room, hair, outfit, color, item, habit, rest;
+        readonly CheckBox glasses;
+
+        static ComboBox Pick(IEnumerable<string> labels, int selected)
+        {
+            var cb = new ComboBox { Height = 26, VerticalContentAlignment = VerticalAlignment.Center };
+            foreach (string l in labels) cb.Items.Add(l);
+            cb.SelectedIndex = Math.Max(0, Math.Min(selected, cb.Items.Count - 1));
+            return cb;
+        }
+        static TextBox Box(string text)
+        {
+            return new TextBox { Text = text, Padding = new Thickness(6, 4, 6, 4), BorderBrush = Ui.B(Ui.Line), Foreground = Ui.B(Ui.Ink) };
+        }
+        static string Num(double v) { return Math.Round(v, 1).ToString("0.#", CultureInfo.InvariantCulture); }
+
+        public PersonDialog(Window owner, Person p, IList<string> rooms, bool isNew)
+        {
+            Title = isNew ? "동료 추가" : "동료 수정";
+            if (owner != null && owner.IsVisible) { Owner = owner; WindowStartupLocation = WindowStartupLocation.CenterOwner; }
+            else WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            SizeToContent = SizeToContent.Height;
+            Width = 440;
+            ResizeMode = ResizeMode.NoResize;
+            ShowInTaskbar = false;
+            Background = Ui.B(Ui.Paper);
+            FontFamily = Ui.Body;
+            FontSize = 12.5;
+            UseLayoutRounding = true;
+            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+
+            var sp = new StackPanel { Margin = new Thickness(18, 16, 18, 16) };
+            Action<string, FrameworkElement> row = delegate(string label, FrameworkElement control)
+            {
+                var dp = new DockPanel { Margin = new Thickness(0, 0, 0, 7) };
+                var tb = new TextBlock { Text = label, Width = 104, Foreground = Ui.B(Ui.Sub), FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
+                DockPanel.SetDock(tb, Dock.Left);
+                dp.Children.Add(tb);
+                dp.Children.Add(control);
+                sp.Children.Add(dp);
+            };
+
+            name = Box(isNew ? "" : p.Name);
+            row("이름", name);
+            var roomLabels = new List<string> { "(자동)" };
+            roomLabels.AddRange(rooms);
+            int ri = 0;
+            for (int i = 0; i < rooms.Count; i++) if (string.Equals(rooms[i], (p.Room ?? "").Trim(), StringComparison.OrdinalIgnoreCase)) ri = i + 1;
+            room = Pick(roomLabels, ri);
+            row("자리가 있는 방", room);
+            hair = Pick(HairLabels, Array.IndexOf(HairKeys, p.Hair));
+            row("머리", hair);
+            glasses = new CheckBox { Content = "안경을 써요", IsChecked = p.Glasses, VerticalAlignment = VerticalAlignment.Center, Foreground = Ui.B(Ui.Ink) };
+            row("안경", glasses);
+            outfit = Pick(OutfitLabels, Array.IndexOf(OutfitKeys, p.Outfit));
+            row("옷", outfit);
+            var colorLabels = new List<string> { "(옷에 맞춰서)" };
+            colorLabels.AddRange(PersonArt.ColorNames);
+            int ci = Array.IndexOf(PersonArt.ColorNames, (p.Color ?? "").Trim()) + 1;
+            if (ci == 0 && !string.IsNullOrEmpty(p.Color)) { colorLabels.Add(p.Color.Trim()); ci = colorLabels.Count - 1; }
+            color = Pick(colorLabels, ci);
+            row("옷 색", color);
+            item = Pick(ItemLabels, Array.IndexOf(ItemKeys, p.Item ?? ""));
+            row("손에 든 것", item);
+            habit = Pick(HabitLabels, Array.IndexOf(HabitKeys, p.Habit));
+            row("평소에는", habit);
+            var restLabels = new List<string>(BreakLabels);
+            List<string> kinds = PersonSim.Kinds(p);
+            string restKey = kinds.Count == 0 ? "none" : string.Join(",", kinds);
+            if (!restKeys.Contains(restKey)) { restKeys.Add(restKey); restLabels.Add(restKey + " (번갈아)"); }
+            rest = Pick(restLabels, restKeys.IndexOf(restKey));
+            row("쉬는 시간", rest);
+            every = Box(Num(p.BreakEvery));
+            length = Box(Num(p.BreakFor));
+            every.Width = 52;
+            length.Width = 52;
+            var times = new StackPanel { Orientation = Orientation.Horizontal };
+            times.Children.Add(every);
+            times.Children.Add(new TextBlock { Text = "분마다 한 번,", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 10, 0), Foreground = Ui.B(Ui.Ink) });
+            times.Children.Add(length);
+            times.Children.Add(new TextBlock { Text = "분 동안", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0), Foreground = Ui.B(Ui.Ink) });
+            row("얼마나 자주", times);
+
+            var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
+            var cancel = new Button { Content = "취소", IsCancel = true, Style = (Style)Application.Current.FindResource("DlgBtn"), Margin = new Thickness(0, 0, 8, 0) };
+            var ok = new Button { Content = "확인", IsDefault = true, Style = (Style)Application.Current.FindResource("DlgBtn"), Background = Ui.B(Ui.Ink), Foreground = Brushes.White };
+            ok.Click += delegate
+            {
+                if (name.Text.Trim().Length == 0) { name.Focus(); return; }
+                p.Name = name.Text.Trim();
+                p.Room = room.SelectedIndex <= 0 ? "" : rooms[room.SelectedIndex - 1];
+                p.Hair = HairKeys[hair.SelectedIndex];
+                p.Glasses = glasses.IsChecked == true;
+                p.Outfit = OutfitKeys[outfit.SelectedIndex];
+                p.Color = color.SelectedIndex <= 0 ? "" : (string)color.SelectedItem;
+                p.Item = ItemKeys[item.SelectedIndex];
+                p.Habit = HabitKeys[habit.SelectedIndex];
+                p.Break = restKeys[rest.SelectedIndex];
+                double v;
+                if (double.TryParse(every.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out v)) p.BreakEvery = Store.Clamp(v, 1, 1440);
+                if (double.TryParse(length.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out v)) p.BreakFor = Store.Clamp(v, 0.2, 600);
+                DialogResult = true;
+            };
+            btns.Children.Add(cancel);
+            btns.Children.Add(ok);
+            sp.Children.Add(btns);
+            Content = sp;
+            Loaded += delegate { name.Focus(); name.SelectAll(); };
+        }
+    }
+
+    // ------------------------------------------------------------------ item tile
+    class Tile : Border
+    {
+        public Item Item;
+        public Room Room;
+        Tone tone;
+        bool pressed;
+        Point down;
+
+        public Tile(MainWindow win, Room room, Item item, Tone tone)
+        {
+            Item = item; Room = room; this.tone = tone;
+            Height = 40;
+            Margin = new Thickness(0, 0, 6, 6);
+            CornerRadius = new CornerRadius(9);
+            BorderThickness = new Thickness(1);
+            Padding = new Thickness(9, 0, 8, 0);
+            Cursor = Cursors.Hand;
+            Hover(false);
+
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+            g.ColumnDefinitions.Add(new ColumnDefinition());
+            var icon = new FolderIcon { Tone = tone, Kind = PathInfo.Kind(item.Path), Width = 20, Height = 16, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
+            g.Children.Add(icon);
+            var sp = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(sp, 1);
+            sp.Children.Add(new TextBlock { Text = item.Name, FontSize = 12.5, FontWeight = FontWeights.Bold, Foreground = Ui.B(Ui.Ink), TextTrimming = TextTrimming.CharacterEllipsis });
+            sp.Children.Add(new TextBlock { Text = PathInfo.Hint(item.Path), FontSize = 10.5, Foreground = Ui.B(Ui.Sub), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0) });
+            g.Children.Add(sp);
+            Child = g;
+            ToolTip = item.Name + "\n" + item.Path;
+            ToolTipService.SetInitialShowDelay(this, 700);
+
+            MouseEnter += delegate { Hover(true); };
+            MouseLeave += delegate { pressed = false; Hover(false); };
+            MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e) { pressed = true; down = e.GetPosition(null); };
+            MouseLeftButtonUp += delegate { if (pressed) { pressed = false; win.Open(Item); } };
+            MouseMove += delegate(object s, MouseEventArgs e)
+            {
+                if (!pressed || e.LeftButton != MouseButtonState.Pressed) return;
+                Point p = e.GetPosition(null);
+                if (Math.Abs(p.X - down.X) < 5 && Math.Abs(p.Y - down.Y) < 5) return;
+                pressed = false;
+                MainWindow.DragTile = this;
+                try { DragDrop.DoDragDrop(this, new DataObject(MainWindow.DragFormat, "tile"), DragDropEffects.Move); }
+                finally { MainWindow.DragTile = null; }
+            };
+        }
+
+        void Hover(bool on)
+        {
+            Background = Ui.B(on ? Colors.White : Ui.A(Colors.White, 226));
+            BorderBrush = Ui.B(on ? tone.Accent : Ui.A(tone.Accent, 80));
+            RenderTransform = on ? new TranslateTransform(0, -1) : null;
+        }
+    }
+
+    // ------------------------------------------------------------------ room
+    class RoomView : Grid
+    {
+        public Room Room;
+        public Row Row;
+        public RoomChrome Chrome;
+        public List<Tile> TileList = new List<Tile>();
+        WrapPanel wrap;
+        ScrollViewer scroll;
+        Button addBtn;
+        double nameNeed = MinTile;
+        const double MinTile = 178, Pitch = 46;
+
+        public RoomView(MainWindow win, Row row, Room room, int number, RoomChrome chrome)
+        {
+            Row = row; Room = room; Chrome = chrome;
+            Tone tone = Tone.Of(room.Color);
+            chrome.Tone = tone;
+            chrome.Decor = room.Decor;
+            Children.Add(chrome);
+
+            var dock = new DockPanel { Margin = new Thickness(chrome.TL + 10, chrome.TT + 8, chrome.TR + 4, chrome.TB + 6) };
+
+            var head = new Grid { Height = 26, Margin = new Thickness(0, 0, 6, 6) };
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            head.ColumnDefinitions.Add(new ColumnDefinition());
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var badge = new Border
+            {
+                CornerRadius = new CornerRadius(6), Background = Ui.B(tone.Accent), Padding = new Thickness(6, 2, 6, 2), VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock { Text = number.ToString(), Foreground = Brushes.White, FontSize = 10.5, FontWeight = FontWeights.Bold, FontFamily = Ui.Head }
+            };
+            head.Children.Add(badge);
+            var name = new TextBlock { FontFamily = Ui.Head, FontSize = 14.5, FontWeight = FontWeights.ExtraBold, Foreground = Ui.B(Ui.Ink), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
+            name.Inlines.Add(new Run(room.Name));
+            name.Inlines.Add(new Run("  " + room.Items.Count) { FontSize = 11, FontWeight = FontWeights.Bold, Foreground = Ui.B(tone.Deep) });
+            Grid.SetColumn(name, 1);
+            head.Children.Add(name);
+            addBtn = new Button { Content = "\uE710", Style = (Style)Application.Current.FindResource("IconBtn"), Width = 24, Height = 24, FontSize = 10.5, ToolTip = "폴더 추가", Opacity = 0 };
+            addBtn.Click += delegate { win.AddItemDialog(room); };
+            Grid.SetColumn(addBtn, 2);
+            head.Children.Add(addBtn);
+            DockPanel.SetDock(head, Dock.Top);
+            dock.Children.Add(head);
+
+            var body = new Grid();
+            wrap = new WrapPanel();
+            scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = wrap, Focusable = false };
+            scroll.SizeChanged += delegate { Reflow(); };
+            body.Children.Add(scroll);
+            if (room.Items.Count == 0)
+            {
+                body.Children.Add(new TextBlock
+                {
+                    Text = "폴더를 여기로\n끌어다 놓으세요", TextAlignment = TextAlignment.Center, FontSize = 11.5, Foreground = Ui.B(Ui.A(tone.Deep, 150)),
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false, Margin = new Thickness(0, 0, 6, 20)
+                });
+            }
+            dock.Children.Add(body);
+            double maxName = 0;
+            foreach (Item it in room.Items)
+            {
+                var t = new Tile(win, room, it, tone);
+                TileList.Add(t);
+                wrap.Children.Add(t);
+                maxName = Math.Max(maxName, Ui.Text(it.Name, Ui.Body, 12.5, FontWeights.Bold, Brushes.Black).Width);
+            }
+            nameNeed = Store.Clamp(maxName + 58, MinTile, 300);
+            Children.Add(dock);
+
+            AllowDrop = true;
+            MouseEnter += delegate { addBtn.Opacity = 1; };
+            MouseLeave += delegate { addBtn.Opacity = 0; };
+            DragEnter += OnDragOver;
+            DragOver += OnDragOver;
+            DragLeave += delegate(object s, DragEventArgs e)
+            {
+                Point p = e.GetPosition(this);
+                if (p.X <= 0 || p.Y <= 0 || p.X >= ActualWidth || p.Y >= ActualHeight) SetHot(false);
+            };
+            Drop += delegate(object s, DragEventArgs e) { SetHot(false); win.HandleDrop(this, e); e.Handled = true; };
+            MouseRightButtonUp += delegate(object s, MouseButtonEventArgs e)
+            {
+                Tile t = MainWindow.FindTile(e.OriginalSource);
+                if (t != null) win.ShowItemMenu(this, t); else win.ShowRoomMenu(this);
+                e.Handled = true;
+            };
+        }
+
+        // how far down the folders reach, in this view's coordinates
+        public double TilesBottom
+        {
+            get
+            {
+                double top = Chrome.TT + 8 + 32;
+                int n = Room.Items.Count;
+                if (n == 0 || scroll.ActualWidth <= 0) return top;
+                double vw = Math.Max(80, scroll.ActualWidth - 10), iw = wrap.ItemWidth;
+                int cols = double.IsNaN(iw) || iw <= 0 ? 1 : Math.Max(1, (int)Math.Round(vw / iw));
+                return Math.Min(ActualHeight - Chrome.TB, top + (n + cols - 1) / cols * Pitch);
+            }
+        }
+
+        // Columns: wide enough to show whole names, unless that would force scrolling.
+        void Reflow()
+        {
+            double vw = Math.Max(80, scroll.ActualWidth - 10), vh = scroll.ActualHeight;
+            int n = Room.Items.Count;
+            int maxCols = Math.Max(1, (int)(vw / MinTile));
+            int cols = Math.Max(1, (int)(vw / nameNeed));
+            int cap = Math.Max(1, (int)((vh + 6) / Pitch));
+            int needCols = (int)Math.Ceiling(n / (double)cap);
+            if (needCols > cols) cols = Math.Min(needCols, maxCols);
+            double iw = Math.Floor(vw / cols);
+            wrap.ItemWidth = iw;
+
+            // hide the furniture when tiles reach its corner
+            bool clear = true;
+            double left = Chrome.TL + 10, top = Chrome.TT + 8 + 32;
+            double dl = ActualWidth - Chrome.TR - 80, dt = ActualHeight - Chrome.TB - 62;
+            for (int c = 0; c < cols && clear; c++)
+            {
+                int rows = n > c ? (n - c + cols - 1) / cols : 0;
+                if (rows == 0) continue;
+                if (left + (c + 1) * iw - 6 > dl && top + rows * Pitch - 6 > dt) clear = false;
+            }
+            if (Chrome.DecorClear != clear) { Chrome.DecorClear = clear; Chrome.InvalidateVisual(); }
+        }
+
+        void SetHot(bool on)
+        {
+            if (Chrome.DropHot == on) return;
+            Chrome.DropHot = on;
+            Chrome.InvalidateVisual();
+        }
+
+        void OnDragOver(object s, DragEventArgs e)
+        {
+            bool tile = MainWindow.DragTile != null && e.Data.GetDataPresent(MainWindow.DragFormat);
+            bool ext = e.Data.GetDataPresent(DataFormats.FileDrop) || e.Data.GetDataPresent(DataFormats.UnicodeText);
+            if (tile) e.Effects = DragDropEffects.Move;
+            else if (ext) e.Effects = (e.AllowedEffects & DragDropEffects.Link) != 0 ? DragDropEffects.Link : DragDropEffects.Copy;
+            else e.Effects = DragDropEffects.None;
+            SetHot(tile || ext);
+            e.Handled = true;
+        }
+    }
+
+    // ------------------------------------------------------------------ small input dialog
+    class FormDialog : Window
+    {
+        List<TextBox> boxes = new List<TextBox>();
+
+        FormDialog(Window owner, string title, string[] labels, string[] values, int browseIndex)
+        {
+            Title = title;
+            if (owner != null && owner.IsVisible) { Owner = owner; WindowStartupLocation = WindowStartupLocation.CenterOwner; }
+            else WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            SizeToContent = SizeToContent.Height;
+            Width = 460;
+            ResizeMode = ResizeMode.NoResize;
+            ShowInTaskbar = false;
+            Background = Ui.B(Ui.Paper);
+            FontFamily = Ui.Body;
+            FontSize = 12.5;
+            UseLayoutRounding = true;
+            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+
+            var sp = new StackPanel { Margin = new Thickness(18, 14, 18, 16) };
+            for (int i = 0; i < labels.Length; i++)
+            {
+                sp.Children.Add(new TextBlock { Text = labels[i], Foreground = Ui.B(Ui.Sub), FontSize = 11.5, Margin = new Thickness(2, i == 0 ? 0 : 10, 0, 4) });
+                var tb = new TextBox { Text = values[i] ?? "", Padding = new Thickness(6, 5, 6, 5), BorderBrush = Ui.B(Ui.Line), Foreground = Ui.B(Ui.Ink) };
+                boxes.Add(tb);
+                if (i == browseIndex)
+                {
+                    var dp = new DockPanel();
+                    var br = new Button { Content = "찾아보기…", Style = (Style)Application.Current.FindResource("DlgBtn"), Margin = new Thickness(8, 0, 0, 0) };
+                    TextBox pathBox = tb;
+                    br.Click += delegate
+                    {
+                        using (var fb = new System.Windows.Forms.FolderBrowserDialog())
+                        {
+                            fb.Description = "방에 넣을 폴더를 고르세요";
+                            if (fb.ShowDialog() != System.Windows.Forms.DialogResult.OK) return;
+                            pathBox.Text = fb.SelectedPath;
+                            if (boxes[0] != pathBox && boxes[0].Text.Trim().Length == 0) boxes[0].Text = PathInfo.DefaultName(fb.SelectedPath);
+                        }
+                    };
+                    DockPanel.SetDock(br, Dock.Right);
+                    dp.Children.Add(br);
+                    dp.Children.Add(tb);
+                    sp.Children.Add(dp);
+                }
+                else sp.Children.Add(tb);
+            }
+            var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 18, 0, 0) };
+            var cancel = new Button { Content = "취소", IsCancel = true, Style = (Style)Application.Current.FindResource("DlgBtn"), Margin = new Thickness(0, 0, 8, 0) };
+            var ok = new Button { Content = "확인", IsDefault = true, Style = (Style)Application.Current.FindResource("DlgBtn"), Background = Ui.B(Ui.Ink), Foreground = Brushes.White };
+            ok.Click += delegate { DialogResult = true; };
+            btns.Children.Add(cancel);
+            btns.Children.Add(ok);
+            sp.Children.Add(btns);
+            Content = sp;
+            Loaded += delegate { boxes[0].Focus(); boxes[0].SelectAll(); };
+        }
+
+        public static FormDialog Create(Window owner, string title, string[] labels, string[] values, int browseIndex)
+        {
+            return new FormDialog(owner, title, labels, values, browseIndex);
+        }
+
+        public static string[] Ask(Window owner, string title, string[] labels, string[] values, int browseIndex)
+        {
+            var d = new FormDialog(owner, title, labels, values, browseIndex);
+            if (d.ShowDialog() != true) return null;
+            return d.boxes.Select(b => b.Text.Trim()).ToArray();
+        }
+    }
+
+    // ------------------------------------------------------------------ updates from GitHub releases
+    // Every push to the repository builds a release; the launcher reads that release's version.txt and,
+    // when the user says yes, swaps its own exe for the new one.
+    static class Updater
+    {
+        public const string Repo = "haemasue-alt/HaemaPlan";
+        public const string Site = "https://github.com/" + Repo;
+
+        public class Info { public Version Version; public string Tag = "", Sha256 = "", Notes = ""; }
+
+        static string ExePath { get { return System.Reflection.Assembly.GetExecutingAssembly().Location; } }
+
+        public static Version Current
+        {
+            get
+            {
+                Version v = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
+                return new Version(v.Major, v.Minor, Math.Max(0, v.Build), 0);
+            }
+        }
+        // builds made without a version number (0.x) never look for updates on their own
+        public static bool IsDev { get { return Current.Major == 0; } }
+        public static string Text(Version v) { return v.Major + "." + v.Minor + "." + v.Build; }
+
+        static System.Net.WebClient Client()
+        {
+            try { System.Net.ServicePointManager.SecurityProtocol |= (System.Net.SecurityProtocolType)3072; } catch { }   // TLS 1.2
+            var wc = new System.Net.WebClient();
+            wc.Encoding = Encoding.UTF8;
+            wc.Headers[System.Net.HttpRequestHeader.UserAgent] = "HaemaPlan-updater";
+            wc.Headers[System.Net.HttpRequestHeader.CacheControl] = "no-cache";
+            return wc;
+        }
+
+        // version.txt: line 1 the version (1.0.12), line 2 the SHA-256 of HaemaPlan.exe, line 3 a short note
+        public static Info Parse(string text)
+        {
+            string[] lines = (text ?? "").Replace("\r", "").TrimStart('\uFEFF').Split('\n');
+            string first = lines[0].Trim().TrimStart('v', 'V');
+            string[] parts = first.Split('.');
+            if (parts.Length < 2 || parts.Length > 3) return null;
+            var n = new int[3];
+            for (int i = 0; i < parts.Length; i++)
+                if (parts[i].Length == 0 || parts[i].Length > 5 || !parts[i].All(char.IsDigit) || !int.TryParse(parts[i], out n[i])) return null;
+            var info = new Info { Version = new Version(n[0], n[1], n[2], 0), Tag = "v" + first };
+            if (lines.Length > 1) info.Sha256 = lines[1].Trim().ToLowerInvariant();
+            if (lines.Length > 2) info.Notes = lines[2].Trim();
+            if (info.Notes.Length > 60) info.Notes = info.Notes.Substring(0, 60) + "…";
+            return info;
+        }
+
+        public static Info Check()
+        {
+            using (System.Net.WebClient wc = Client())
+                return Parse(wc.DownloadString(Site + "/releases/latest/download/version.txt"));
+        }
+
+        public static void Apply(Info info)
+        {
+            string exe = ExePath, fresh = exe + ".new";
+            if (File.Exists(fresh)) File.Delete(fresh);
+            using (System.Net.WebClient wc = Client())
+                wc.DownloadFile(Site + "/releases/download/" + info.Tag + "/HaemaPlan.exe", fresh);
+            Swap(exe, fresh, info.Sha256);
+        }
+
+        public static string Hash(string path)
+        {
+            using (var sha = new System.Security.Cryptography.SHA256CryptoServiceProvider())
+            using (FileStream fs = File.OpenRead(path))
+                return BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToLowerInvariant();
+        }
+
+        // Checks the downloaded file, then puts it where the exe is. A running exe cannot be overwritten,
+        // but it can be renamed: the old one becomes .old and is deleted on the next start.
+        public static void Swap(string exe, string fresh, string sha256)
+        {
+            string old = exe + ".old";
+            try
+            {
+                var fi = new FileInfo(fresh);
+                if (!fi.Exists || fi.Length < 20000) throw new Exception("내려받은 파일이 올바르지 않아요");
+                using (FileStream fs = File.OpenRead(fresh))
+                    if (fs.ReadByte() != 0x4D || fs.ReadByte() != 0x5A) throw new Exception("내려받은 파일이 실행 파일이 아니에요");
+                if (string.IsNullOrEmpty(sha256) || Hash(fresh) != sha256.Trim().ToLowerInvariant()) throw new Exception("내려받은 파일이 올린 파일과 달라요");
+            }
+            catch
+            {
+                try { File.Delete(fresh); } catch { }
+                throw;
+            }
+            if (File.Exists(old)) File.Delete(old);
+            File.Move(exe, old);
+            try { File.Move(fresh, exe); }
+            catch
+            {
+                File.Move(old, exe);
+                throw;
+            }
+        }
+
+        public static void CleanOld()
+        {
+            foreach (string ext in new[] { ".old", ".new" })
+                try { if (File.Exists(ExePath + ext)) File.Delete(ExePath + ext); } catch { }
+        }
+    }
+
+    // ------------------------------------------------------------------ split-a-room dialog
+    class SplitDialog : Window
+    {
+        public List<string> Names = new List<string>();
+        public int[] Assign = new int[0];
+        readonly TextBox namesBox;
+        readonly TextBlock note;
+        readonly Button ok;
+        readonly List<ComboBox> picks = new List<ComboBox>();
+
+        public static List<string> ParseNames(string text)
+        {
+            var list = new List<string>();
+            foreach (string part in (text ?? "").Split(new[] { '/', ',', '|', '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string n = part.Trim();
+                if (n.Length > 0 && !list.Contains(n) && list.Count < 8) list.Add(n);
+            }
+            return list;
+        }
+
+        public SplitDialog(Window owner, Room room)
+        {
+            Title = "방 나누기";
+            if (owner != null && owner.IsVisible) { Owner = owner; WindowStartupLocation = WindowStartupLocation.CenterOwner; }
+            else WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            SizeToContent = SizeToContent.Height;
+            Width = 480;
+            ResizeMode = ResizeMode.NoResize;
+            ShowInTaskbar = false;
+            Background = Ui.B(Ui.Paper);
+            FontFamily = Ui.Body;
+            FontSize = 12.5;
+            UseLayoutRounding = true;
+            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+
+            var sp = new StackPanel { Margin = new Thickness(18, 14, 18, 16) };
+            sp.Children.Add(new TextBlock { Text = "나눌 칸 이름  ·  / 또는 , 로 구분해서 적어 주세요", Foreground = Ui.B(Ui.Sub), FontSize = 11.5, Margin = new Thickness(2, 0, 0, 4) });
+            namesBox = new TextBox { Text = room.Name + " 1 / " + room.Name + " 2", Padding = new Thickness(6, 5, 6, 5), BorderBrush = Ui.B(Ui.Line), Foreground = Ui.B(Ui.Ink) };
+            sp.Children.Add(namesBox);
+            note = new TextBlock { FontSize = 11.5, Margin = new Thickness(2, 6, 0, 0), TextWrapping = TextWrapping.Wrap };
+            sp.Children.Add(note);
+            if (room.Items.Count > 0)
+            {
+                sp.Children.Add(new TextBlock { Text = "폴더를 어느 칸에 둘지 골라 주세요  ·  나중에 끌어서 옮겨도 돼요", Foreground = Ui.B(Ui.Sub), FontSize = 11.5, Margin = new Thickness(2, 14, 0, 6) });
+                var list = new StackPanel();
+                foreach (Item it in room.Items)
+                {
+                    var line = new DockPanel { Margin = new Thickness(0, 0, 6, 4) };
+                    var cb = new ComboBox { Width = 150, Height = 26, VerticalContentAlignment = VerticalAlignment.Center };
+                    DockPanel.SetDock(cb, Dock.Right);
+                    line.Children.Add(cb);
+                    line.Children.Add(new TextBlock { Text = it.Name, ToolTip = it.Path, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(2, 0, 10, 0), Foreground = Ui.B(Ui.Ink) });
+                    picks.Add(cb);
+                    list.Children.Add(line);
+                }
+                sp.Children.Add(new ScrollViewer { Content = list, MaxHeight = 280, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+            }
+            var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 18, 0, 0) };
+            var cancel = new Button { Content = "취소", IsCancel = true, Style = (Style)Application.Current.FindResource("DlgBtn"), Margin = new Thickness(0, 0, 8, 0) };
+            ok = new Button { Content = "나누기", IsDefault = true, Style = (Style)Application.Current.FindResource("DlgBtn"), Background = Ui.B(Ui.Ink), Foreground = Brushes.White };
+            ok.Click += delegate
+            {
+                Names = ParseNames(namesBox.Text);
+                if (Names.Count < 2) return;
+                Assign = picks.Select(p => Math.Max(0, p.SelectedIndex)).ToArray();
+                DialogResult = true;
+            };
+            btns.Children.Add(cancel);
+            btns.Children.Add(ok);
+            sp.Children.Add(btns);
+            Content = sp;
+            namesBox.TextChanged += delegate { Sync(); };
+            Sync();
+            Loaded += delegate { namesBox.Focus(); namesBox.SelectAll(); };
+        }
+
+        // keeps the per-folder choices in step with the names typed so far
+        void Sync()
+        {
+            List<string> names = ParseNames(namesBox.Text);
+            foreach (ComboBox cb in picks)
+            {
+                int sel = cb.SelectedIndex;
+                cb.Items.Clear();
+                foreach (string n in names) cb.Items.Add(n);
+                cb.SelectedIndex = names.Count == 0 ? -1 : Math.Max(0, Math.Min(sel, names.Count - 1));
+            }
+            ok.IsEnabled = names.Count >= 2;
+            ok.Opacity = ok.IsEnabled ? 1 : 0.45;
+            note.Foreground = Ui.B(names.Count >= 2 ? Ui.Sub : Ui.C(0xD0552F));
+            note.Text = names.Count >= 2 ? names.Count + "칸으로 나눠요  →  " + string.Join("  |  ", names) : "이름을 두 개 이상 적어 주세요";
+        }
+    }
+
+    // ------------------------------------------------------------------ checklist
+    // The list down the right-hand side of the window: tick an entry to strike it through, the x takes it away.
+    class TodoPanel : Border
+    {
+        public Plan Plan;
+        readonly Action changed;            // after every edit, so that the window can save
+        readonly StackPanel list = new StackPanel();
+        readonly TextBox input;
+        readonly TextBlock count, empty, inputHint, clear;
+
+        public TodoPanel(Plan plan, Action changed)
+        {
+            Plan = plan;
+            this.changed = changed;
+            Width = 236;
+            Margin = new Thickness(0, 34, 14, 14);
+            Background = Ui.B(Ui.A(Colors.White, 165));
+            BorderBrush = Ui.B(Ui.C(0xB5AB9F));
+            BorderThickness = new Thickness(1);
+            CornerRadius = new CornerRadius(3);
+
+            var dock = new DockPanel();
+            var head = new Grid { Margin = new Thickness(12, 9, 10, 8) };
+            head.ColumnDefinitions.Add(new ColumnDefinition());
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var title = new StackPanel { Orientation = Orientation.Horizontal };
+            title.Children.Add(new TextBlock { Text = "체크리스트", FontFamily = Ui.Head, FontWeight = FontWeights.ExtraBold, FontSize = 12.5, Foreground = Ui.B(Ui.Ink), VerticalAlignment = VerticalAlignment.Center });
+            count = new TextBlock { FontSize = 10.5, Foreground = Ui.B(Ui.Sub), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(7, 1, 0, 0) };
+            title.Children.Add(count);
+            head.Children.Add(title);
+            clear = new TextBlock { Text = "끝낸 일 지우기", FontSize = 10.5, Foreground = Ui.B(Ui.Sub), Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center, TextDecorations = TextDecorations.Underline, Background = Brushes.Transparent };
+            clear.MouseLeftButtonUp += delegate { Plan.Todo.RemoveAll(x => x.Done); Refresh(); this.changed(); };
+            Grid.SetColumn(clear, 1);
+            head.Children.Add(clear);
+            DockPanel.SetDock(head, Dock.Top);
+            dock.Children.Add(head);
+            var rule = new Border { Height = 1, Background = Ui.B(Ui.C(0xB5AB9F)) };
+            DockPanel.SetDock(rule, Dock.Top);
+            dock.Children.Add(rule);
+
+            // a new entry is typed at the bottom
+            var box = new Border { CornerRadius = new CornerRadius(8), Background = Brushes.White, BorderBrush = Ui.B(Ui.Line), BorderThickness = new Thickness(1), Height = 30, Margin = new Thickness(8, 6, 8, 8) };
+            var bg = new Grid();
+            bg.ColumnDefinitions.Add(new ColumnDefinition());
+            bg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            input = new TextBox { BorderThickness = new Thickness(0), Background = Brushes.Transparent, VerticalContentAlignment = VerticalAlignment.Center, FontSize = 12, Margin = new Thickness(7, 0, 0, 0), Foreground = Ui.B(Ui.Ink), MaxLength = 200 };
+            inputHint = new TextBlock { Text = "할 일을 적고 Enter", Foreground = Ui.B(Ui.Sub), FontSize = 12, IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(11, 0, 0, 0) };
+            input.TextChanged += delegate { inputHint.Visibility = input.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; };
+            input.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.Key != Key.Enter) return;
+                Add(input.Text);
+                input.Clear();
+                e.Handled = true;
+            };
+            var plus = new Button { Content = "\uE710", Style = (Style)Application.Current.FindResource("IconBtn"), Width = 26, Height = 26, FontSize = 10.5, ToolTip = "추가", Margin = new Thickness(0, 0, 2, 0) };
+            plus.Click += delegate { Add(input.Text); input.Clear(); };
+            Grid.SetColumn(plus, 1);
+            bg.Children.Add(inputHint);
+            bg.Children.Add(input);
+            bg.Children.Add(plus);
+            box.Child = bg;
+            DockPanel.SetDock(box, Dock.Bottom);
+            dock.Children.Add(box);
+
+            empty = new TextBlock { Text = "적어 둔 일이 없어요", FontSize = 11.5, Foreground = Ui.B(Ui.Sub), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
+            var mid = new Grid();
+            mid.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = list, Padding = new Thickness(4, 4, 2, 2), Focusable = false });
+            mid.Children.Add(empty);
+            dock.Children.Add(mid);
+            Child = dock;
+            Refresh();
+        }
+
+        public void Add(string text)
+        {
+            text = (text ?? "").Trim();
+            if (text.Length == 0 || Plan.Todo.Count >= 200) return;
+            if (text.Length > 200) text = text.Substring(0, 200);
+            Plan.Todo.Add(new Todo { Text = text });
+            Refresh();
+            changed();
+        }
+
+        public void Toggle(Todo item)
+        {
+            item.Done = !item.Done;
+            Refresh();
+            changed();
+        }
+
+        public void Remove(Todo item)
+        {
+            Plan.Todo.Remove(item);
+            Refresh();
+            changed();
+        }
+
+        FrameworkElement RowFor(Todo item)
+        {
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            g.ColumnDefinitions.Add(new ColumnDefinition());
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Color accent = Ui.C(0xE0704A);
+            var tick = new Border
+            {
+                Width = 16, Height = 16, CornerRadius = new CornerRadius(4), Margin = new Thickness(6, 7, 8, 0), VerticalAlignment = VerticalAlignment.Top,
+                Background = item.Done ? Ui.B(accent) : Brushes.White, BorderBrush = Ui.B(item.Done ? accent : Ui.C(0xB5AB9F)), BorderThickness = new Thickness(1.2)
+            };
+            if (item.Done) tick.Child = new TextBlock { Text = "\uE73E", FontFamily = Ui.Icons, FontSize = 9, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            var text = new TextBlock { Text = item.Text, TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new Thickness(0, 6, 4, 6), Foreground = Ui.B(item.Done ? Ui.Sub : Ui.Ink) };
+            if (item.Done) text.TextDecorations = TextDecorations.Strikethrough;
+            Grid.SetColumn(text, 1);
+            var del = new Button { Content = "\uE711", Style = (Style)Application.Current.FindResource("IconBtn"), Width = 24, Height = 24, FontSize = 9, ToolTip = "지우기", VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 3, 2, 0) };
+            del.Click += delegate { Remove(item); };
+            Grid.SetColumn(del, 2);
+            g.Children.Add(tick);
+            g.Children.Add(text);
+            g.Children.Add(del);
+            var row = new Border { Child = g, CornerRadius = new CornerRadius(7), Background = Brushes.Transparent, Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 0, 1) };
+            row.MouseEnter += delegate { row.Background = Ui.B(Color.FromArgb(14, 0, 0, 0)); };
+            row.MouseLeave += delegate { row.Background = Brushes.Transparent; };
+            row.MouseLeftButtonUp += delegate(object sender, MouseButtonEventArgs e) { Toggle(item); e.Handled = true; };
+            return row;
+        }
+
+        public void Refresh()
+        {
+            list.Children.Clear();
+            foreach (Todo item in Plan.Todo) list.Children.Add(RowFor(item));
+            int done = Plan.Todo.Count(x => x.Done);
+            count.Text = Plan.Todo.Count == 0 ? "" : done + " / " + Plan.Todo.Count;
+            empty.Visibility = Plan.Todo.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            clear.Visibility = done > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    // ------------------------------------------------------------------ layout dialog
+    // a little picture of one arrangement: rows of rooms, with a hall between each pair of rows
+    class LayoutThumb : FrameworkElement
+    {
+        public int[] Shape;
+        public IList<Color> Floors;
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            double w = ActualWidth, h = ActualHeight;
+            if (Shape == null || Shape.Length == 0 || w < 10 || h < 10) return;
+            const double T = 2, Hall = 5;
+            dc.DrawRectangle(Ui.B(Ui.Wall), null, new Rect(0, 0, w, h));
+            int halls = Shape.Length / 2, at = 0;
+            double rowH = (h - 2 * T - halls * (Hall + 1)) / Shape.Length, y = T;
+            for (int i = 0; i < Shape.Length; i++)
+            {
+                if (i % 2 == 1)
+                {
+                    dc.DrawRectangle(Ui.B(Ui.HallFloor), null, new Rect(T, Math.Round(y), w - 2 * T, Hall));
+                    y += Hall + 1;
+                }
+                double cw = (w - 2 * T + 1) / Shape[i], y0 = Math.Round(y), y1 = Math.Round(y + rowH) - (i < Shape.Length - 1 ? 1 : 0);
+                for (int k = 0; k < Shape[i]; k++, at++)
+                {
+                    Color c = Floors != null && at < Floors.Count ? Floors[at] : Ui.C(0xF1EADF);
+                    double x0 = T + Math.Round(k * cw), x1 = T + Math.Round((k + 1) * cw) - 1;
+                    if (x1 > x0 && y1 > y0) dc.DrawRectangle(Ui.B(c), null, new Rect(x0, y0, x1 - x0, y1 - y0));
+                }
+                y += rowH;
+            }
+        }
+    }
+
+    // Choose how many rooms the plan has (2 to 10) and how they sit in rows.
+    class LayoutDialog : Window
+    {
+        public const int MinRooms = 2, MaxRooms = 10;
+        public int[] Result;            // rooms per row, top to bottom
+        readonly IList<Room> rooms;     // the rooms as they are now, in reading order
+        readonly int[] current;
+        readonly WrapPanel countRow = new WrapPanel(), shapeRow = new WrapPanel();
+        readonly TextBlock note;
+        int count;
+        int[] picked;
+
+        // every tidy way to put n rooms into one to three rows (at most five to a row)
+        public static List<int[]> Shapes(int n)
+        {
+            var list = new List<int[]>();
+            for (int rows = 1; rows <= 3; rows++)
+            {
+                if (n < rows || n > rows * 5 || (rows == 1 && n > 4)) continue;
+                Fill(n, new int[rows], 0, rows == 3 ? 1 : 2, list);
+            }
+            // the most usual shape first: one row for very few rooms, otherwise two rows; even rows before lopsided ones
+            return list.OrderBy(x => x.Length == 2 ? (n <= 3 ? 1 : 0) : x.Length == 1 ? (n <= 3 ? 0 : 1) : 2)
+                .ThenBy(x => x.Max() - x.Min()).ThenByDescending(x => x[0]).ToList();
+        }
+
+        static void Fill(int left, int[] cur, int i, int spread, List<int[]> list)
+        {
+            if (i == cur.Length)
+            {
+                if (left == 0 && cur.Max() - cur.Min() <= spread) list.Add((int[])cur.Clone());
+                return;
+            }
+            for (int k = 1; k <= Math.Min(5, left); k++)
+            {
+                cur[i] = k;
+                Fill(left - k, cur, i + 1, spread, list);
+            }
+        }
+
+        static bool Same(int[] a, int[] b) { return a != null && b != null && a.SequenceEqual(b); }
+
+        // the floor colours the rooms would have: the ones there are, then new rooms in colours not used yet
+        static List<Color> Floors(IList<Room> rooms, int n)
+        {
+            var list = new List<Color>();
+            var used = new HashSet<string>();
+            foreach (Room r in rooms) used.Add(r.Color);
+            for (int i = 0; i < n; i++)
+            {
+                if (i < rooms.Count) { list.Add(Tone.Of(rooms[i].Color).Floor); continue; }
+                Tone t = Tone.Unused(used, i);
+                used.Add(t.Key);
+                list.Add(t.Floor);
+            }
+            return list;
+        }
+
+        public LayoutDialog(Window owner, IList<Room> rooms, int[] current)
+        {
+            this.rooms = rooms;
+            this.current = current;
+            Title = "평면 구성 바꾸기";
+            if (owner != null && owner.IsVisible) { Owner = owner; WindowStartupLocation = WindowStartupLocation.CenterOwner; }
+            else WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            SizeToContent = SizeToContent.Height;
+            Width = 540;
+            ResizeMode = ResizeMode.NoResize;
+            ShowInTaskbar = false;
+            Background = Ui.B(Ui.Paper);
+            FontFamily = Ui.Body;
+            FontSize = 12.5;
+            UseLayoutRounding = true;
+            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+
+            var sp = new StackPanel { Margin = new Thickness(18, 16, 18, 16) };
+            sp.Children.Add(new TextBlock { Text = "방 개수", Foreground = Ui.B(Ui.Sub), FontSize = 11.5, Margin = new Thickness(0, 0, 0, 6) });
+            sp.Children.Add(countRow);
+            sp.Children.Add(new TextBlock { Text = "배치 모양  ·  숫자는 윗줄부터 한 줄에 놓이는 방 수예요", Foreground = Ui.B(Ui.Sub), FontSize = 11.5, Margin = new Thickness(0, 14, 0, 6) });
+            sp.Children.Add(shapeRow);
+            note = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Ui.B(Ui.Ink), FontSize = 11.5, Margin = new Thickness(0, 6, 0, 0), MinHeight = 32 };
+            sp.Children.Add(note);
+            var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
+            var cancel = new Button { Content = "취소", IsCancel = true, Style = (Style)Application.Current.FindResource("DlgBtn"), Margin = new Thickness(0, 0, 8, 0) };
+            var ok = new Button { Content = "바꾸기", IsDefault = true, Style = (Style)Application.Current.FindResource("DlgBtn"), Background = Ui.B(Ui.Ink), Foreground = Brushes.White };
+            ok.Click += delegate { Result = picked; DialogResult = true; };
+            btns.Children.Add(cancel);
+            btns.Children.Add(ok);
+            sp.Children.Add(btns);
+            Content = sp;
+
+            count = Math.Max(MinRooms, Math.Min(MaxRooms, rooms.Count));
+            picked = Best(count);
+            Refresh();
+        }
+
+        // the arrangement to offer first for n rooms: the present one if it is on the list, or one with as many rows
+        int[] Best(int n)
+        {
+            List<int[]> shapes = Shapes(n);
+            foreach (int[] x in shapes) if (Same(x, current)) return x;
+            foreach (int[] x in shapes) if (current != null && x.Length == current.Length) return x;
+            return shapes[0];
+        }
+
+        void Refresh()
+        {
+            countRow.Children.Clear();
+            for (int n = MinRooms; n <= MaxRooms; n++)
+            {
+                int v = n;
+                var b = new Button { Content = n.ToString(), Style = (Style)Application.Current.FindResource("DlgBtn"), MinWidth = 0, Width = 40, Height = 28, Margin = new Thickness(0, 0, 6, 0) };
+                if (n == count) { b.Background = Ui.B(Ui.Ink); b.Foreground = Brushes.White; }
+                b.Click += delegate { count = v; picked = Best(v); Refresh(); };
+                countRow.Children.Add(b);
+            }
+
+            shapeRow.Children.Clear();
+            List<Color> floors = Floors(rooms, count);
+            foreach (int[] shape in Shapes(count))
+            {
+                int[] x = shape;
+                bool on = Same(x, picked);
+                var box = new StackPanel();
+                box.Children.Add(new LayoutThumb { Shape = x, Floors = floors, Width = 100, Height = 66 });
+                box.Children.Add(new TextBlock
+                {
+                    Text = string.Join(" + ", x) + (Same(x, current) && count == rooms.Count ? "  (지금)" : ""), FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(0, 4, 0, 0), Foreground = Ui.B(on ? Ui.Ink : Ui.Sub), FontWeight = on ? FontWeights.Bold : FontWeights.Normal
+                });
+                var card = new Border
+                {
+                    Child = box, Padding = new Thickness(on ? 6 : 7, on ? 6 : 7, on ? 6 : 7, on ? 4 : 5), Margin = new Thickness(0, 0, 8, 8), CornerRadius = new CornerRadius(8), Cursor = Cursors.Hand,
+                    Background = on ? Brushes.White : Brushes.Transparent, BorderBrush = Ui.B(on ? Ui.C(0xE0704A) : Ui.Line), BorderThickness = new Thickness(on ? 2 : 1)
+                };
+                card.MouseLeftButtonDown += delegate { picked = x; Refresh(); };
+                shapeRow.Children.Add(card);
+            }
+
+            int have = rooms.Count;
+            if (count > have) note.Text = "지금 있는 방 " + have + "개에 빈 방 " + (count - have) + "개가 더해져요. 폴더는 그대로예요.";
+            else if (count < have)
+            {
+                int moved = 0;
+                var gone = new List<string>();
+                for (int i = count; i < have; i++) { moved += rooms[i].Items.Count; gone.Add(rooms[i].Name); }
+                note.Text = "뒤쪽 방 " + (have - count) + "개(" + string.Join(", ", gone) + ")가 없어지고, 그 안의 바로가기 " + moved + "개는 '" + rooms[count - 1].Name + "' 방으로 옮겨져요. 실제 폴더는 지워지지 않아요.";
+            }
+            else note.Text = "방 " + have + "개와 폴더는 그대로 두고, 놓이는 자리만 바뀌어요.";
+        }
+    }
+
+    // ------------------------------------------------------------------ native bits
+    static class Native
+    {
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern IntPtr FindWindow(string cls, string name);
+        [DllImport("user32.dll")]
+        public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+        static extern IntPtr SetWindowLongPtr64(IntPtr h, int idx, IntPtr v);
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
+        static extern int SetWindowLong32(IntPtr h, int idx, int v);
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int v, int size);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct WINDOWPOS { public IntPtr hwnd, hwndInsertAfter; public int x, y, cx, cy; public uint flags; }
+
+        [DllImport("user32.dll")]
+        public static extern bool GetWindowRect(IntPtr h, out RECT r);
+        [DllImport("user32.dll")]
+        public static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        public static extern bool GetMonitorInfo(IntPtr mon, ref MONITORINFO mi);
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RECT { public int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MONITORINFO { public int cbSize; public RECT rcMonitor, rcWork; public uint dwFlags; }
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+        static extern IntPtr GetWindowLongPtr64(IntPtr h, int idx);
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+        static extern int GetWindowLong32(IntPtr h, int idx);
+        [DllImport("user32.dll")]
+        static extern bool SetLayeredWindowAttributes(IntPtr h, uint key, byte alpha, uint flags);
+        [DllImport("user32.dll")]
+        static extern bool GetLayeredWindowAttributes(IntPtr h, out uint key, out byte alpha, out uint flags);
+
+        [DllImport("user32.dll")]
+        static extern IntPtr GetWindow(IntPtr h, uint cmd);
+        [DllImport("user32.dll")]
+        static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll")]
+        static extern bool IsIconic(IntPtr h);
+        [DllImport("user32.dll")]
+        static extern bool IsZoomed(IntPtr h);
+        [DllImport("user32.dll")]
+        static extern int GetWindowRgn(IntPtr h, IntPtr rgn);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern int GetClassName(IntPtr h, StringBuilder text, int max);
+        public static int Walked;               // windows looked at by the last IsCovered (for --probe)
+        public static string CoveredBy = "";    // class of the window that completed the cover (for --probe)
+        [DllImport("dwmapi.dll")]
+        static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int v, int size);
+        [DllImport("gdi32.dll")]
+        static extern IntPtr CreateRectRgn(int l, int t, int r, int b);
+        [DllImport("gdi32.dll")]
+        static extern bool SetRectRgn(IntPtr rgn, int l, int t, int r, int b);
+        [DllImport("gdi32.dll")]
+        static extern int CombineRgn(IntPtr dest, IntPtr a, IntPtr b, int mode);
+        [DllImport("gdi32.dll")]
+        static extern bool DeleteObject(IntPtr o);
+
+        const int GWL_EXSTYLE = -20;
+        const long WS_EX_LAYERED = 0x80000, WS_EX_TRANSPARENT = 0x20;
+
+        // True when the windows in front hide this one completely, so nothing drawn in it can be seen.
+        // Errs on the side of "visible": see-through, cloaked and odd-shaped windows never count as cover.
+        public static bool IsCovered(IntPtr h)
+        {
+            RECT me;
+            if (!GetWindowRect(h, out me)) return false;
+            if (IsZoomed(h))
+            {
+                // a maximized window hangs over the screen edges; only the work area shows
+                var mi = new MONITORINFO();
+                mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+                if (GetMonitorInfo(MonitorFromWindow(h, 2), ref mi))
+                {
+                    me.Left = Math.Max(me.Left, mi.rcWork.Left);
+                    me.Top = Math.Max(me.Top, mi.rcWork.Top);
+                    me.Right = Math.Min(me.Right, mi.rcWork.Right);
+                    me.Bottom = Math.Min(me.Bottom, mi.rcWork.Bottom);
+                }
+            }
+            if (me.Right <= me.Left || me.Bottom <= me.Top) return false;
+            IntPtr left = CreateRectRgn(me.Left, me.Top, me.Right, me.Bottom), one = CreateRectRgn(0, 0, 0, 0);
+            try
+            {
+                int guard = 0;
+                Walked = 0;
+                for (IntPtr w = GetWindow(h, 3); w != IntPtr.Zero && guard++ < 4000; w = GetWindow(w, 3))      // 3 = the next window towards the front
+                {
+                    Walked++;
+                    if (!IsWindowVisible(w) || IsIconic(w)) continue;
+                    if ((ExStyle(w) & (WS_EX_LAYERED | WS_EX_TRANSPARENT)) != 0) continue;
+                    int cloaked;
+                    if (DwmGetWindowAttribute(w, 14, out cloaked, 4) == 0 && cloaked != 0) continue;            // another virtual desktop, or a suspended app
+                    if (GetWindowRgn(w, one) != 0) continue;                                                    // has a shape of its own
+                    RECT r;
+                    if (!GetWindowRect(w, out r) || r.Right <= r.Left || r.Bottom <= r.Top) continue;
+                    SetRectRgn(one, r.Left, r.Top, r.Right, r.Bottom);
+                    if (CombineRgn(left, left, one, 4) == 1)                                                    // 4 = subtract, 1 = nothing is left
+                    {
+                        var name = new StringBuilder(128);
+                        GetClassName(w, name, 128);
+                        CoveredBy = name.ToString();
+                        return true;
+                    }
+                }
+                return false;
+            }
+            catch { return false; }
+            finally
+            {
+                DeleteObject(left);
+                DeleteObject(one);
+            }
+        }
+
+        static long ExStyle(IntPtr h) { return IntPtr.Size == 8 ? GetWindowLongPtr64(h, GWL_EXSTYLE).ToInt64() : GetWindowLong32(h, GWL_EXSTYLE); }
+
+        // Whole-window opacity, 1 = solid. The window only becomes a layered one the first time it is made see-through.
+        public static void SetOpacity(IntPtr h, double opacity)
+        {
+            long ex = ExStyle(h);
+            bool layered = (ex & WS_EX_LAYERED) != 0;
+            if (opacity >= 0.995 && !layered) return;
+            if (!layered)
+            {
+                if (IntPtr.Size == 8) SetWindowLongPtr64(h, GWL_EXSTYLE, new IntPtr(ex | WS_EX_LAYERED));
+                else SetWindowLong32(h, GWL_EXSTYLE, unchecked((int)(ex | WS_EX_LAYERED)));
+            }
+            SetLayeredWindowAttributes(h, 0, (byte)Math.Round(Math.Max(0.1, Math.Min(1, opacity)) * 255), 2);
+        }
+
+        public static bool IsLayered(IntPtr h) { return (ExStyle(h) & WS_EX_LAYERED) != 0; }
+
+        public static int GetAlpha(IntPtr h)
+        {
+            if ((ExStyle(h) & WS_EX_LAYERED) == 0) return 255;
+            uint key, flags;
+            byte alpha;
+            return GetLayeredWindowAttributes(h, out key, out alpha, out flags) ? alpha : -1;
+        }
+
+        public static readonly IntPtr HWND_BOTTOM = new IntPtr(1);
+        public const uint SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10;
+        public const int WM_WINDOWPOSCHANGING = 0x0046;
+
+        public static void SetOwner(IntPtr h, IntPtr owner)
+        {
+            if (IntPtr.Size == 8) SetWindowLongPtr64(h, -8, owner);
+            else SetWindowLong32(h, -8, owner.ToInt32());
+        }
+        public static void SendToBottom(IntPtr h)
+        {
+            SetWindowPos(h, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+
+    // ------------------------------------------------------------------ main window
+    class MainWindow : Window
+    {
+        public Plan Plan;
+        public static Tile DragTile;
+        public const string DragFormat = "HaemaPlan.Tile";
+
+        const string HintText = "폴더를 방으로 끌어다 놓으면 추가돼요   ·   우클릭으로 편집   ·   Ctrl+F 찾기";
+        const double HallH = 56, ExtWall = 6, HalfWall = 2, HallWall = 4;
+        static readonly string[] DecorKeys = { "desk", "table", "sofa", "shelf", "bed", "plant", "none" };
+        static readonly string[] DecorLabels = { "책상", "회의 테이블", "소파", "책장", "침대", "화분", "없음" };
+        const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+
+        Border root;
+        Grid planGrid;
+        AxisLayer axis;
+        TextBlock status, searchHint;
+        TextBox search;
+        Button pinBtn, menuBtn, maxBtn, updateYes, updateNo;
+        TextBlock titleText, footerTitle, updateText;
+        Border updateBar;
+        Updater.Info pending;
+        string skippedTag;
+        bool checking, updating, layeredOk;
+        DispatcherTimer updateTimer;
+        CatLayer cat;
+        PeopleLayer people;
+        TodoPanel todo;
+        Button todoBtn;
+        DispatcherTimer animTimer;
+        DateTime animLast;
+        int animTick;
+        bool covered, locked;
+        System.Windows.Forms.NotifyIcon tray;
+        bool trayHintShown;
+        public bool Quitting;
+        List<RoomView> roomViews = new List<RoomView>();
+        List<Grid> rowGrids = new List<Grid>();
+        List<HallView> hallViews = new List<HallView>();
+        string snapshotPath, loadError;
+        DispatcherTimer statusTimer;
+        bool peeking;
+        IntPtr hwnd;
+
+        public MainWindow(string snapshot)
+        {
+            snapshotPath = snapshot;
+            LoadPlan();
+
+            Title = Plan.Title;
+            Width = Plan.Width; Height = Plan.Height;
+            MinWidth = 760; MinHeight = 480;
+            UseLayoutRounding = true;
+            SnapsToDevicePixels = true;
+            FontFamily = Ui.Body;
+            FontSize = 12.5;
+            Foreground = Ui.B(Ui.Ink);
+            Background = Ui.B(Ui.Paper);
+            Icon = BitmapFrame.Create(Logo.Bitmap(64));
+            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+            WindowChrome.SetWindowChrome(this, new WindowChrome
+            {
+                CaptionHeight = 42, ResizeBorderThickness = new Thickness(6), GlassFrameThickness = new Thickness(0, 0, 0, 1),
+                CornerRadius = new CornerRadius(0), UseAeroCaptionButtons = false
+            });
+
+            if (snapshot != null)
+            {
+                WindowStartupLocation = WindowStartupLocation.Manual;
+                Left = -30000; Top = 0; ShowInTaskbar = false; ShowActivated = false;
+            }
+            else if (double.IsNaN(Plan.Left) || double.IsNaN(Plan.Top)) WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            else
+            {
+                WindowStartupLocation = WindowStartupLocation.Manual;
+                double vl = SystemParameters.VirtualScreenLeft, vt = SystemParameters.VirtualScreenTop;
+                double vr = vl + SystemParameters.VirtualScreenWidth, vb = vt + SystemParameters.VirtualScreenHeight;
+                Left = Store.Clamp(Plan.Left, vl, Math.Max(vl, vr - 200));
+                Top = Store.Clamp(Plan.Top, vt, Math.Max(vt, vb - 120));
+            }
+            if (App.ProbePath != null && !Plan.Maximized) ShowActivated = false;
+
+            root = new Border { Background = PaperBrush(), BorderBrush = Ui.B(Ui.C(0xD8CFC2)), BorderThickness = new Thickness(1) };
+            var dock = new DockPanel();
+            root.Child = dock;
+            FrameworkElement header = BuildHeader();
+            DockPanel.SetDock(header, Dock.Top);
+            dock.Children.Add(header);
+            FrameworkElement footer = BuildFooter();
+            DockPanel.SetDock(footer, Dock.Bottom);
+            dock.Children.Add(footer);
+            var host = new Grid();
+            axis = new AxisLayer { IsHitTestVisible = false };
+            planGrid = new Grid { Margin = new Thickness(44, 34, 24, 14) };
+            planGrid.SizeChanged += delegate { UpdateAxis(); };
+            host.Children.Add(axis);
+            host.Children.Add(planGrid);
+            cat = new CatLayer(snapshot != null ? 7 : -1);
+            host.Children.Add(cat);
+            people = new PeopleLayer { Cat = cat };
+            host.Children.Add(people);
+            host.Children.Add(BuildUpdateBar());
+            todo = new TodoPanel(Plan, delegate { Save(); });
+            DockPanel.SetDock(todo, Dock.Right);
+            dock.Children.Add(todo);
+            dock.Children.Add(host);
+            Content = root;
+
+            Rebuild();
+            ApplyCat();
+            ApplyPeople();
+            ApplyTodo();
+
+            SourceInitialized += delegate
+            {
+                hwnd = new WindowInteropHelper(this).Handle;
+                HwndSource.FromHwnd(hwnd).AddHook(WndProc);
+                try { int round = 2; Native.DwmSetWindowAttribute(hwnd, 33, ref round, sizeof(int)); } catch { }
+                if (snapshotPath == null)
+                {
+                    // maximizing before the window exists would always pick the primary monitor
+                    if (Plan.Maximized) WindowState = WindowState.Maximized;
+                    ApplyPin();
+                    ApplyOpacity();
+                }
+            };
+            Loaded += delegate
+            {
+                if (loadError != null) SetStatus("plan.json을 읽지 못해 기본 배치로 열었어요 (원본은 plan.json.broken으로 보관)");
+                if (snapshotPath != null) Dispatcher.BeginInvoke(new Action(Snapshot), DispatcherPriority.ApplicationIdle);
+                SyncWindowState();
+                if (snapshotPath == null) ApplyOpacity();
+                if (snapshotPath == null) StartAnimation();
+                if (snapshotPath == null && App.ProbePath == null) StartUp();
+                if (App.ProbePath != null)
+                {
+                    var pt = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(App.ProbeDelay) };
+                    pt.Tick += delegate { pt.Stop(); Probe(); };
+                    pt.Start();
+                }
+            };
+            StateChanged += delegate { SyncWindowState(); Dispatcher.BeginInvoke(new Action(SyncWindowState), DispatcherPriority.Loaded); };
+            SizeChanged += delegate { if (WindowState == WindowState.Maximized) SyncWindowState(); };
+            LocationChanged += delegate { if (WindowState == WindowState.Maximized) SyncWindowState(); };
+            PreviewKeyDown += OnKey;
+            Closing += delegate(object s, System.ComponentModel.CancelEventArgs e)
+            {
+                if (snapshotPath != null) return;
+                if (IsLoaded)
+                {
+                    Rect b = WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
+                    if (!b.IsEmpty && !double.IsNaN(b.Left) && !double.IsNaN(b.Top)) { Plan.Left = b.Left; Plan.Top = b.Top; Plan.Width = b.Width; Plan.Height = b.Height; }
+                    Plan.Maximized = WindowState == WindowState.Maximized;
+                }
+                Save();
+                if (tray != null && Plan.Background && !Quitting && IsVisible)
+                {
+                    // closing the window only puts it away: the launcher stays on in the notification area
+                    e.Cancel = true;
+                    Dispatcher.BeginInvoke(new Action(HideToTray));
+                    return;
+                }
+                StopAnimation();
+            };
+            Closed += delegate
+            {
+                if (tray == null) return;
+                tray.Visible = false;
+                tray.Dispose();
+                tray = null;
+            };
+        }
+
+        // ---------------------------------------------------------- build
+        static Brush PaperBrush()
+        {
+            var g = new DrawingGroup();
+            using (var dc = g.Open())
+            {
+                dc.DrawRectangle(Ui.B(Ui.Paper), null, new Rect(0, 0, 18, 18));
+                dc.DrawRectangle(Ui.B(Ui.C(0xE6DDCF)), null, new Rect(0, 0, 1, 1));
+            }
+            var b = new DrawingBrush(g) { TileMode = TileMode.Tile, Viewport = new Rect(0, 0, 18, 18), ViewportUnits = BrushMappingMode.Absolute, Stretch = Stretch.None };
+            b.Freeze();
+            return b;
+        }
+
+        Button IconButton(string glyph, string tip, Action act)
+        {
+            var b = new Button { Content = glyph, ToolTip = tip, Style = (Style)FindResource("IconBtn") };
+            b.Click += delegate { act(); };
+            return b;
+        }
+
+        FrameworkElement BuildHeader()
+        {
+            var g = new Grid { Height = 42, Margin = new Thickness(14, 2, 8, 0) };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            g.ColumnDefinitions.Add(new ColumnDefinition());
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
+            left.Children.Add(new Image { Source = Logo.Bitmap(48), Width = 24, Height = 24 });
+            titleText = new TextBlock { Text = Plan.Title, FontFamily = Ui.Head, FontSize = 15, FontWeight = FontWeights.ExtraBold, Margin = new Thickness(9, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            left.Children.Add(titleText);
+            left.Children.Add(new TextBlock { Text = "1F · 폴더 배치도", FontSize = 11, Foreground = Ui.B(Ui.Sub), Margin = new Thickness(10, 2, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+            g.Children.Add(left);
+
+            var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            WindowChrome.SetIsHitTestVisibleInChrome(right, true);
+            Grid.SetColumn(right, 2);
+
+            var box = new Border { Width = 190, Height = 28, CornerRadius = new CornerRadius(14), Background = Brushes.White, BorderBrush = Ui.B(Ui.Line), BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 8, 0), Padding = new Thickness(11, 0, 10, 0) };
+            var bg = new Grid();
+            bg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            bg.ColumnDefinitions.Add(new ColumnDefinition());
+            bg.Children.Add(new TextBlock { Text = "\uE721", FontFamily = Ui.Icons, FontSize = 11.5, Foreground = Ui.B(Ui.Sub), VerticalAlignment = VerticalAlignment.Center });
+            search = new TextBox { BorderThickness = new Thickness(0), Background = Brushes.Transparent, VerticalContentAlignment = VerticalAlignment.Center, FontSize = 12, Margin = new Thickness(5, 0, 0, 0), Foreground = Ui.B(Ui.Ink) };
+            searchHint = new TextBlock { Text = "폴더 찾기", Foreground = Ui.B(Ui.Sub), FontSize = 12, IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(9, 0, 0, 0) };
+            Grid.SetColumn(search, 1);
+            Grid.SetColumn(searchHint, 1);
+            search.TextChanged += delegate { searchHint.Visibility = search.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; ApplySearch(true); };
+            bg.Children.Add(searchHint);
+            bg.Children.Add(search);
+            box.Child = bg;
+            right.Children.Add(box);
+
+            right.Children.Add(IconButton("\uE710", "방 추가", delegate { AddRoomAtEnd(); }));
+            todoBtn = IconButton("\uE73A", "체크리스트", delegate { ToggleTodo(); });
+            right.Children.Add(todoBtn);
+            pinBtn = IconButton("\uE718", "바탕화면에 붙이기", delegate { TogglePin(); });
+            right.Children.Add(pinBtn);
+            menuBtn = IconButton("\uE712", "메뉴", delegate { ShowMainMenu(); });
+            right.Children.Add(menuBtn);
+            right.Children.Add(new Border { Width = 1, Height = 16, Background = Ui.B(Ui.Line), Margin = new Thickness(6, 0, 6, 0) });
+            right.Children.Add(IconButton("\uE921", "최소화", delegate { WindowState = WindowState.Minimized; }));
+            maxBtn = IconButton("\uE922", "최대화", delegate { WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized; });
+            right.Children.Add(maxBtn);
+            right.Children.Add(IconButton("\uE8BB", "닫기", delegate { Close(); }));
+            g.Children.Add(right);
+            return g;
+        }
+
+        FrameworkElement BuildFooter()
+        {
+            var g = new Grid { Height = 32, Margin = new Thickness(18, 0, 14, 8) };
+            g.ColumnDefinitions.Add(new ColumnDefinition());
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            status = new TextBlock { Text = HintText, FontSize = 11, Foreground = Ui.B(Ui.Sub), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+            g.Children.Add(status);
+
+            var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(right, 1);
+            right.Children.Add(new PlanMarks { Width = 122, Height = 28, Margin = new Thickness(12, 0, 10, 0) });
+            var tb = new Border { BorderBrush = Ui.B(Ui.C(0xB5AB9F)), BorderThickness = new Thickness(1), Background = Ui.B(Ui.A(Colors.White, 150)), VerticalAlignment = VerticalAlignment.Center };
+            var cells = new StackPanel { Orientation = Orientation.Horizontal };
+            string[] texts = { "HAEMA", Plan.Title, "A-101", "S = 1 : 귀여움" };
+            for (int i = 0; i < texts.Length; i++)
+            {
+                if (i > 0) cells.Children.Add(new Border { Width = 1, Background = Ui.B(Ui.C(0xB5AB9F)) });
+                var cell = new TextBlock { Text = texts[i], FontSize = 10, FontFamily = Ui.Head, FontWeight = i == 0 ? FontWeights.ExtraBold : FontWeights.Normal, Foreground = Ui.B(Ui.C(0x7E756C)), Margin = new Thickness(9, 4, 9, 4) };
+                if (i == 1) footerTitle = cell;
+                cells.Children.Add(cell);
+            }
+            tb.Child = cells;
+            right.Children.Add(tb);
+            g.Children.Add(right);
+            return g;
+        }
+
+        public void Rebuild()
+        {
+            planGrid.Children.Clear();
+            planGrid.RowDefinitions.Clear();
+            roomViews.Clear();
+            rowGrids.Clear();
+            hallViews.Clear();
+            int n = Plan.Rows.Count, number = 101, gridRow = 0;
+            planGrid.Margin = new Thickness(44, 34, 24, n % 2 == 1 ? 34 : 14);
+            for (int r = 0; r < n; r++)
+            {
+                Row row = Plan.Rows[r];
+                bool odd = r % 2 == 1;
+                if (odd)
+                {
+                    planGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(HallH) });
+                    var hall = new HallView();
+                    Grid.SetRow(hall, gridRow++);
+                    Panel.SetZIndex(hall, 0);
+                    planGrid.Children.Add(hall);
+                    hallViews.Add(hall);
+                }
+                planGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(row.Height, GridUnitType.Star), MinHeight = 96 });
+                var rg = new Grid();
+                Grid.SetRow(rg, gridRow++);
+                Panel.SetZIndex(rg, 1);
+                bool first = r == 0, last = r == n - 1;
+                for (int i = 0; i < row.Rooms.Count; i++)
+                {
+                    Room room = row.Rooms[i];
+                    rg.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(0.3, room.Width), GridUnitType.Star), MinWidth = 120 });
+                    var ch = new RoomChrome();
+                    ch.ExtT = first; ch.ExtB = last; ch.ExtL = i == 0; ch.ExtR = i == row.Rooms.Count - 1;
+                    ch.DoorSide = odd ? 1 : 2;
+                    ch.TT = first ? ExtWall : (odd ? HallWall : HalfWall);
+                    ch.TB = last ? ExtWall : (odd ? HalfWall : HallWall);
+                    ch.TL = ch.ExtL ? ExtWall : HalfWall;
+                    ch.TR = ch.ExtR ? ExtWall : HalfWall;
+                    var rv = new RoomView(this, row, room, number++, ch);
+                    Grid.SetColumn(rv, i);
+                    rg.Children.Add(rv);
+                    roomViews.Add(rv);
+                }
+                planGrid.Children.Add(rg);
+                rowGrids.Add(rg);
+            }
+            ApplySearch(false);
+            Dispatcher.BeginInvoke(new Action(UpdateAxis), DispatcherPriority.Loaded);
+        }
+
+        void UpdateAxis()
+        {
+            if (rowGrids.Count == 0 || planGrid.ActualWidth <= 0 || !axis.IsVisible) return;
+            try
+            {
+                Point o = planGrid.TranslatePoint(new Point(0, 0), axis);
+                axis.PlanRect = new Rect(o.X, o.Y, planGrid.ActualWidth, planGrid.ActualHeight);
+                axis.Xs.Clear();
+                axis.Ys.Clear();
+                Grid firstRow = rowGrids[0];
+                for (int i = 0; i < firstRow.Children.Count; i++)
+                {
+                    double x = ((UIElement)firstRow.Children[i]).TranslatePoint(new Point(0, 0), axis).X;
+                    axis.Xs.Add(i == 0 ? x + ExtWall / 2 : x);
+                }
+                axis.Xs.Add(o.X + planGrid.ActualWidth - ExtWall / 2);
+                for (int r = 0; r < rowGrids.Count; r++)
+                {
+                    double y = rowGrids[r].TranslatePoint(new Point(0, 0), axis).Y;
+                    axis.Ys.Add(r == 0 ? y + ExtWall / 2 : (r % 2 == 1 ? y + HallWall / 2 : y));
+                }
+                axis.Ys.Add(o.Y + planGrid.ActualHeight - ExtWall / 2);
+                axis.InvalidateVisual();
+                UpdateCatMap(o);
+            }
+            catch { }
+        }
+
+        // ---------------------------------------------------------- window state
+        void SyncWindowState()
+        {
+            bool max = WindowState == WindowState.Maximized;
+            if (maxBtn != null)
+            {
+                maxBtn.Content = max ? "\uE923" : "\uE922";
+                maxBtn.ToolTip = max ? "이전 크기로" : "최대화";
+            }
+            root.Margin = max ? MaximizedOverflow() : new Thickness(0);
+        }
+
+        // A maximized window hangs over the screen edges by its resize border; pad the content by exactly that much.
+        Thickness MaximizedOverflow()
+        {
+            try
+            {
+                Native.RECT wr;
+                var mi = new Native.MONITORINFO();
+                mi.cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO));
+                PresentationSource src = PresentationSource.FromVisual(this);
+                if (hwnd != IntPtr.Zero && src != null && src.CompositionTarget != null && Native.GetWindowRect(hwnd, out wr)
+                    && Native.GetMonitorInfo(Native.MonitorFromWindow(hwnd, 2), ref mi))
+                {
+                    Matrix m = src.CompositionTarget.TransformFromDevice;
+                    double l = (mi.rcWork.Left - wr.Left) * m.M11, t = (mi.rcWork.Top - wr.Top) * m.M22;
+                    double r = (wr.Right - mi.rcWork.Right) * m.M11, b = (wr.Bottom - mi.rcWork.Bottom) * m.M22;
+                    if (l >= 0 && t >= 0 && r >= 0 && b >= 0 && l <= 24 && t <= 24 && r <= 24 && b <= 24) return new Thickness(l, t, r, b);
+                }
+            }
+            catch { }
+            return new Thickness(8);
+        }
+
+        // --probe: report the real on-screen geometry, then quit (used to check maximize)
+        void Probe()
+        {
+            try
+            {
+                Native.RECT wr;
+                Native.GetWindowRect(hwnd, out wr);
+                var mi = new Native.MONITORINFO();
+                mi.cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO));
+                Native.GetMonitorInfo(Native.MonitorFromWindow(hwnd, 2), ref mi);
+                Point tl = root.PointToScreen(new Point(0, 0)), br = root.PointToScreen(new Point(root.ActualWidth, root.ActualHeight));
+                var sb = new StringBuilder();
+                sb.AppendLine("state=" + WindowState);
+                sb.AppendLine("window=" + wr.Left + "," + wr.Top + "," + wr.Right + "," + wr.Bottom);
+                sb.AppendLine("work=" + mi.rcWork.Left + "," + mi.rcWork.Top + "," + mi.rcWork.Right + "," + mi.rcWork.Bottom);
+                sb.AppendLine("content=" + tl.X + "," + tl.Y + "," + br.X + "," + br.Y);
+                sb.AppendLine("margin=" + root.Margin);
+                sb.AppendLine("button=" + ((int)((string)maxBtn.Content)[0]).ToString("X4"));
+                sb.AppendLine("cat=" + cat.ModeName + " at " + (int)cat.Pos.X + "," + (int)cat.Pos.Y + " travelled " + (int)cat.Travelled);
+                sb.AppendLine("alpha=" + Native.GetAlpha(hwnd));
+                sb.AppendLine("people=" + string.Join(", ", people.Sims.Select(x => x.Who.Name + ":" + x.ModeName)));
+                sb.AppendLine("tray=" + (tray != null));
+                var csw = Stopwatch.StartNew();
+                bool cov = false;
+                for (int i = 0; i < 20; i++) cov = Native.IsCovered(hwnd);
+                csw.Stop();
+                sb.AppendLine("covered=" + cov + (cov ? " by " + Native.CoveredBy : "") + " walked=" + Native.Walked + " check=" + (csw.Elapsed.TotalMilliseconds / 20).ToString("0.000", CultureInfo.InvariantCulture)
+                    + "ms animating=" + Animating + " tier=" + (RenderCapability.Tier >> 16));
+                sb.AppendLine("version=" + Updater.Text(Updater.Current));
+                if (App.UpdateNow)
+                {
+                    try
+                    {
+                        Updater.Info info = Updater.Check();
+                        sb.AppendLine("latest=" + (info == null ? "unreadable" : Updater.Text(info.Version) + " " + info.Tag + " " + info.Notes));
+                        if (info != null && info.Version > Updater.Current) { Updater.Apply(info); sb.AppendLine("applied=yes"); }
+                        else sb.AppendLine("applied=no");
+                    }
+                    catch (Exception ex) { sb.AppendLine("update-error=" + ex.Message); }
+                }
+                File.WriteAllText(App.ProbePath, sb.ToString(), Encoding.UTF8);
+            }
+            catch (Exception ex) { try { File.WriteAllText(App.ProbePath, "FAIL " + ex, Encoding.UTF8); } catch { } }
+            Close();
+        }
+
+        // ---------------------------------------------------------- cat
+        void ApplyCat()
+        {
+            cat.Visibility = Plan.Cat ? Visibility.Visible : Visibility.Collapsed;
+            cat.Active = Plan.Cat && snapshotPath == null;
+        }
+
+        void ApplyPeople()
+        {
+            people.SetLunch(Plan.Lunch, Plan.LunchRoom);
+            people.SetPeople(Plan.People, snapshotPath != null ? 21 : -1);
+            people.Active = Plan.People.Count > 0 && snapshotPath == null;
+        }
+
+        // ---------------------------------------------------------- checklist
+        void ApplyTodo()
+        {
+            todo.Plan = Plan;
+            todo.Visibility = Plan.TodoShown ? Visibility.Visible : Visibility.Collapsed;
+            todo.Refresh();
+            if (todoBtn != null)
+            {
+                todoBtn.Foreground = Ui.B(Plan.TodoShown ? Ui.C(0xE0704A) : Ui.C(0x6F6860));
+                todoBtn.ToolTip = Plan.TodoShown ? "체크리스트 숨기기" : "체크리스트 보이기";
+            }
+        }
+
+        void ToggleTodo()
+        {
+            Plan.TodoShown = !Plan.TodoShown;
+            ApplyTodo();
+            Save();
+        }
+
+        // ---------------------------------------------------------- animation clock
+        // The cat and the coworkers share one clock, so each frame is drawn once. It ticks 25 times a second while
+        // something can be seen moving, and only looks around now and then while the window is hidden, covered or locked away.
+        const int FrameMs = 40, RestMs = 600;
+
+        void StartAnimation()
+        {
+            if (animTimer != null) return;
+            animLast = DateTime.UtcNow;
+            animTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(FrameMs) };
+            animTimer.Tick += delegate { Animate(); };
+            animTimer.Start();
+            try { SystemEvents.SessionSwitch += OnSessionSwitch; } catch { }
+        }
+
+        void StopAnimation()
+        {
+            if (animTimer == null) return;
+            animTimer.Stop();
+            animTimer = null;
+            try { SystemEvents.SessionSwitch -= OnSessionSwitch; } catch { }
+        }
+
+        void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+        {
+            if (e.Reason == SessionSwitchReason.SessionLock || e.Reason == SessionSwitchReason.ConsoleDisconnect || e.Reason == SessionSwitchReason.RemoteDisconnect) locked = true;
+            else if (e.Reason == SessionSwitchReason.SessionUnlock || e.Reason == SessionSwitchReason.ConsoleConnect || e.Reason == SessionSwitchReason.RemoteConnect) locked = false;
+        }
+
+        public bool Animating { get { return animTimer != null && animTimer.Interval.TotalMilliseconds < RestMs - 1; } }
+
+        void Animate()
+        {
+            DateTime now = DateTime.UtcNow;
+            double dt = (now - animLast).TotalSeconds;
+            animLast = now;
+            bool want = (cat.Active || people.Active) && IsVisible && WindowState != WindowState.Minimized && !locked;
+            // while running look once a second whether other windows have covered this one; while resting, every time
+            if (want && (covered || animTick % 25 == 0)) covered = hwnd != IntPtr.Zero && Native.IsCovered(hwnd);
+            bool run = want && !covered;
+            int ms = run ? FrameMs : RestMs;
+            if ((int)animTimer.Interval.TotalMilliseconds != ms) animTimer.Interval = TimeSpan.FromMilliseconds(ms);
+            if (!run) { animTick = 0; return; }
+            animTick++;
+            bool slow = animTick % 3 == 0;
+            Point? mouse = null;
+            if (IsMouseOver) mouse = Mouse.GetPosition(cat);
+            cat.Tick(dt, mouse, slow);
+            people.Tick(dt, slow);
+        }
+
+        // tells the cat where the rooms, doors and halls are (coordinates shared with the axis layer)
+        void UpdateCatMap(Point o)
+        {
+            var m = new CatMap();
+            m.Plan = new Rect(o.X, o.Y, planGrid.ActualWidth, planGrid.ActualHeight);
+            m.OutsideX = o.X - 17;
+            foreach (HallView hv in hallViews)
+            {
+                m.LaneY.Add(hv.TranslatePoint(new Point(0, 0), cat).Y + hv.ActualHeight / 2);
+                m.LaneHall.Add(true);
+            }
+            int n = Plan.Rows.Count, halls = hallViews.Count;
+            if (n % 2 == 1)
+            {
+                m.LaneY.Add(m.Plan.Bottom + 17);
+                m.LaneHall.Add(false);
+            }
+            foreach (RoomView rv in roomViews)
+            {
+                Point rp = rv.TranslatePoint(new Point(0, 0), cat);
+                RoomChrome ch = rv.Chrome;
+                double w = rv.ActualWidth, h = rv.ActualHeight;
+                m.Rooms.Add(new Rect(rp.X + ch.TL + 15, rp.Y + ch.TT + 15, Math.Max(4, w - ch.TL - ch.TR - 30), Math.Max(4, h - ch.TT - ch.TB - 30)));
+                m.Names.Add(rv.Room.Name);
+                m.Seats.Add(new Point(rp.X + Math.Max(ch.TL + 26, w - ch.TR - 100), rp.Y + Math.Max(ch.TT + 30, h - ch.TB - 30)));
+                m.Floor.Add(rp.Y + rv.TilesBottom);
+                double dx = rp.X + ch.DoorCenter(w);
+                int r = Plan.Rows.IndexOf(rv.Row);
+                if (ch.DoorSide == 2)
+                {
+                    m.DoorIn.Add(new Point(dx, rp.Y + h - ch.TB - 12));
+                    m.Lane.Add(r + 1 < n ? r / 2 : halls);
+                }
+                else
+                {
+                    m.DoorIn.Add(new Point(dx, rp.Y + ch.TT + 12));
+                    m.Lane.Add((r - 1) / 2);
+                }
+                Point? nap = ch.NapSpot(w, h);
+                if (nap.HasValue)
+                {
+                    m.Naps.Add(new Point(rp.X + nap.Value.X, rp.Y + nap.Value.Y));
+                    m.NapRoom.Add(m.Rooms.Count - 1);
+                }
+            }
+            cat.SetMap(m);
+            people.SetMap(m);
+        }
+
+        // ---------------------------------------------------------- plan io
+        void LoadPlan()
+        {
+            Plan p = null;
+            try { p = Store.Load(); }
+            catch (Exception ex)
+            {
+                loadError = ex.Message;
+                try { File.Copy(Store.FilePath, Store.FilePath + ".broken", true); } catch { }
+            }
+            if (p == null || p.Rows.Count == 0)
+            {
+                Plan d = Store.Default();
+                if (p != null) { d.Title = p.Title; d.Left = p.Left; d.Top = p.Top; d.Width = p.Width; d.Height = p.Height; d.Pinned = p.Pinned; d.Maximized = p.Maximized; d.Cat = p.Cat; d.Opacity = p.Opacity; d.AutoUpdate = p.AutoUpdate; d.Background = p.Background; d.AutoStart = p.AutoStart; d.People = p.People; d.Todo = p.Todo; d.TodoShown = p.TodoShown; d.Lunch = p.Lunch; d.LunchRoom = p.LunchRoom; }
+                p = d;
+            }
+            Plan = p;
+        }
+
+        void Save()
+        {
+            if (snapshotPath != null) return;
+            try { Store.Save(Plan); }
+            catch (Exception ex) { SetStatus("저장하지 못했어요: " + ex.Message); }
+        }
+
+        void Commit()
+        {
+            Save();
+            Dispatcher.BeginInvoke(new Action(Rebuild));
+        }
+
+        static void SavePng(FrameworkElement fe, string path)
+        {
+            int w = (int)fe.ActualWidth, h = (int)fe.ActualHeight;
+            var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(fe);
+            var enc = new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(rtb));
+            using (var fs = File.Create(path)) enc.Save(fs);
+        }
+
+        void Snapshot()
+        {
+            try
+            {
+                if (App.LunchShot)
+                {
+                    // --lunch: the picture shows everybody at the table
+                    people.ShowLunch(true);
+                    UpdateLayout();
+                }
+                SavePng(root, snapshotPath);
+                if (App.LunchShot)
+                {
+                    people.ShowLunch(false);
+                    UpdateLayout();
+                }
+                if (App.SelfTest) RunSelfTest();
+            }
+            finally { Close(); }
+        }
+
+        // Exercises the code paths that a still picture cannot show (only with --selftest).
+        void RunSelfTest()
+        {
+            string dir = IOPath.GetDirectoryName(snapshotPath);
+            var log = new StringBuilder();
+            Action<string, Action> step = delegate(string name, Action a)
+            {
+                try { a(); log.AppendLine("ok   " + name); }
+                catch (Exception ex) { log.AppendLine("FAIL " + name + ": " + ex); }
+            };
+            step("room menu", delegate { ShowRoomMenu(roomViews[0]); int c = lastMenu.Items.Count; lastMenu.IsOpen = false; if (c < 10) throw new Exception("items " + c); });
+            step("item menu", delegate { ShowItemMenu(roomViews[0], roomViews[0].TileList[0]); lastMenu.IsOpen = false; });
+            step("main menu", delegate { ShowMainMenu(); lastMenu.IsOpen = false; });
+            step("dialog", delegate
+            {
+                FormDialog d = FormDialog.Create(this, "폴더 추가", new[] { "이름 (비워 두면 폴더 이름)", "경로" }, new[] { "", "\\\\192.168.0.10\\공유폴더" }, 1);
+                d.Show();
+                d.UpdateLayout();
+                SavePng((FrameworkElement)VisualTreeHelper.GetChild(d, 0), IOPath.Combine(dir, "dialog.png"));
+                d.Close();
+            });
+            step("add path", delegate
+            {
+                Room r = Plan.Rows[0].Rooms[0];
+                int before = r.Items.Count;
+                if (!AddPath(r, "\\\\server\\share\\테스트 \"폴더\" 끝", 1)) throw new Exception("not added");
+                if (AddPath(r, "\\\\SERVER\\share\\테스트 \"폴더\" 끝", -1)) throw new Exception("duplicate added");
+                if (r.Items.Count != before + 1 || r.Items[1].Name != "테스트 \"폴더\" 끝") throw new Exception("wrong place/name: " + r.Items[1].Name);
+            });
+            step("save/load round trip", delegate
+            {
+                string keep = Store.FilePath;
+                try
+                {
+                    Store.FilePath = IOPath.Combine(dir, "roundtrip.json");
+                    Store.Save(Plan);
+                    Store.Save(Plan);
+                    Plan q = Store.Load();
+                    if (q.Rows.Count != Plan.Rows.Count || q.Title != Plan.Title) throw new Exception("rows/title differ");
+                    for (int r = 0; r < q.Rows.Count; r++)
+                        for (int m = 0; m < q.Rows[r].Rooms.Count; m++)
+                        {
+                            Room a = Plan.Rows[r].Rooms[m], b = q.Rows[r].Rooms[m];
+                            if (a.Name != b.Name || a.Color != b.Color || a.Decor != b.Decor || a.Items.Count != b.Items.Count) throw new Exception("room differs: " + a.Name);
+                            for (int i = 0; i < a.Items.Count; i++)
+                                if (a.Items[i].Name != b.Items[i].Name || a.Items[i].Path != b.Items[i].Path) throw new Exception("item differs: " + a.Items[i].Path + " vs " + b.Items[i].Path);
+                        }
+                }
+                finally { Store.FilePath = keep; }
+            });
+            step("room ops", delegate
+            {
+                int views = roomViews.Count;
+                Row row = Plan.Rows[1];
+                Room room = row.Rooms[row.Rooms.Count - 1];
+                MoveRoomToRow(row, room, 0);
+                if (Plan.Rows[0].Rooms[Plan.Rows[0].Rooms.Count - 1] != room) throw new Exception("move failed");
+                var nr = new Row();
+                nr.Rooms.Add(new Room { Name = "창고", Color = "sage", Decor = "plant" });
+                Plan.Rows.Add(nr);
+                Rebuild();
+                UpdateLayout();
+                if (roomViews.Count != views + 1) throw new Exception("room views " + roomViews.Count);
+            });
+            step("split/merge", delegate
+            {
+                Row row = Plan.Rows[0];
+                Room room = row.Rooms[0];
+                int rooms = row.Rooms.Count, items = room.Items.Count;
+                string name = room.Name;
+                List<string> names = SplitDialog.ParseNames(" 1팀 / 2팀,3팀 / 2팀 ");
+                if (names.Count != 3 || names[1] != "2팀") throw new Exception("names " + string.Join("|", names));
+                var sd = new SplitDialog(this, room);
+                sd.Show();
+                sd.UpdateLayout();
+                SavePng((FrameworkElement)VisualTreeHelper.GetChild(sd, 0), IOPath.Combine(dir, "split.png"));
+                sd.Close();
+                var assign = new int[items];
+                for (int i = 0; i < items; i++) assign[i] = i % 3;
+                List<Room> parts = SplitRoom(row, room, names, assign);
+                if (row.Rooms.Count != rooms + 2 || parts.Sum(p => p.Items.Count) != items || parts[1].Items.Count != (items + 1) / 3) throw new Exception("split counts");
+                if (parts[0].Color == parts[1].Color || parts[1].Name != "2팀") throw new Exception("split look");
+                MergeInto(row, parts[0], parts[1]);
+                MergeInto(row, parts[0], parts[2]);
+                if (row.Rooms.Count != rooms || parts[0].Items.Count != items) throw new Exception("merge counts");
+                parts[0].Name = name;
+                Rebuild();
+                UpdateLayout();
+            });
+            step("checklist", delegate
+            {
+                int before = Plan.Todo.Count;
+                bool shown = Plan.TodoShown;
+                Plan.TodoShown = true;
+                ApplyTodo();
+                todo.Add("  도면 검토  ");
+                todo.Add("회의록 정리");
+                todo.Add("   ");
+                if (Plan.Todo.Count != before + 2 || Plan.Todo[before].Text != "도면 검토") throw new Exception("add");
+                todo.Toggle(Plan.Todo[before]);
+                if (!Plan.Todo[before].Done) throw new Exception("toggle");
+                string keep = Store.FilePath;
+                try
+                {
+                    Store.FilePath = IOPath.Combine(dir, "todo.json");
+                    Store.Save(Plan);
+                    Plan q = Store.Load();
+                    if (q.Todo.Count != Plan.Todo.Count || !q.Todo[before].Done || q.Todo[before + 1].Text != "회의록 정리" || q.Todo[before + 1].Done || !q.TodoShown) throw new Exception("round trip");
+                }
+                finally { Store.FilePath = keep; }
+                UpdateLayout();
+                UpdateAxis();
+                SavePng(root, IOPath.Combine(dir, "checklist.png"));
+                todo.Remove(Plan.Todo[before + 1]);
+                todo.Remove(Plan.Todo[before]);
+                if (Plan.Todo.Count != before) throw new Exception("remove");
+                Plan.TodoShown = shown;
+                ApplyTodo();
+                UpdateLayout();
+            });
+            step("layout", delegate
+            {
+                for (int n = LayoutDialog.MinRooms; n <= LayoutDialog.MaxRooms; n++)
+                {
+                    List<int[]> shapes = LayoutDialog.Shapes(n);
+                    if (shapes.Count == 0 || shapes.Any(x => x.Sum() != n || x.Length > 3 || x.Any(k => k < 1 || k > 5))) throw new Exception("shapes for " + n);
+                }
+                string keep = Store.FilePath;
+                Store.FilePath = IOPath.Combine(dir, "layout.json");
+                Store.Save(Plan);
+                try
+                {
+                    var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    int items = 0, rooms = RoomCount;
+                    foreach (Row r in Plan.Rows) foreach (Room x in r.Rooms) foreach (Item it in x.Items) { paths.Add(it.Path); items++; }
+                    Room first = Plan.Rows[0].Rooms[0];
+
+                    int diff = ApplyLayout(new[] { 2, 1 });
+                    int left = Plan.Rows.Sum(r => r.Rooms.Sum(x => x.Items.Count));
+                    if (diff != 3 - rooms || Plan.Rows.Count != 2 || Plan.Rows[0].Rooms.Count != 2 || Plan.Rows[1].Rooms.Count != 1 || Plan.Rows[0].Rooms[0] != first) throw new Exception("shrink");
+                    if (left > items || left < paths.Count) throw new Exception("folders lost: " + items + " -> " + left + " (" + paths.Count + " different)");
+
+                    diff = ApplyLayout(new[] { 4, 3, 3 });
+                    var all = new List<Room>();
+                    foreach (Row r in Plan.Rows) all.AddRange(r.Rooms);
+                    if (diff != 7 || Plan.Rows.Count != 3 || all.Count != 10 || all.Select(x => x.Name).Distinct().Count() != 10 || all[0] != first) throw new Exception("grow");
+                    if (Plan.Rows.Sum(r => r.Rooms.Sum(x => x.Items.Count)) != left) throw new Exception("grow moved folders");
+                    Rebuild();
+                    UpdateLayout();
+                    if (roomViews.Count != 10) throw new Exception("views " + roomViews.Count);
+                    if (CanAddRooms(1) || !CanRemoveRoom()) throw new Exception("limits");
+                    var ld = new LayoutDialog(this, all, new[] { 4, 3, 3 });
+                    ld.Show();
+                    ld.UpdateLayout();
+                    SavePng((FrameworkElement)VisualTreeHelper.GetChild(ld, 0), IOPath.Combine(dir, "layout.png"));
+                    ld.Close();
+                    UpdateAxis();
+                    SavePng(root, IOPath.Combine(dir, "layout-10.png"));
+                }
+                finally
+                {
+                    Plan = Store.Load();
+                    Store.FilePath = keep;
+                    Rebuild();
+                    ApplyPeople();
+                    ApplyTodo();
+                    UpdateLayout();
+                    SetStatus(null);
+                }
+            });
+            step("opacity", delegate
+            {
+                SetWindowAlpha(0.8);
+                int a80 = Native.GetAlpha(hwnd);
+                SetWindowAlpha(1);
+                int a100 = Native.GetAlpha(hwnd);
+                if (a80 != 204 || a100 != 255) throw new Exception("alpha " + a80 + " / " + a100);
+            });
+            step("updater", delegate
+            {
+                Updater.Info u = Updater.Parse("\uFEFF1.0.12\r\nABCDEF\r\n고양이 추가\r\n");
+                if (u == null || u.Version != new Version(1, 0, 12, 0) || u.Tag != "v1.0.12" || u.Sha256 != "abcdef" || u.Notes != "고양이 추가") throw new Exception("parse");
+                if (Updater.Parse("<html>") != null || Updater.Parse("1.0.x") != null || Updater.Parse("") != null) throw new Exception("junk accepted");
+                string exe = IOPath.Combine(dir, "swap-test.exe"), fresh = exe + ".new";
+                File.WriteAllBytes(exe, new byte[30000]);
+                var data = new byte[40000];
+                data[0] = 0x4D; data[1] = 0x5A; data[77] = 9;
+                File.WriteAllBytes(fresh, data);
+                bool refused = false;
+                try { Updater.Swap(exe, fresh, "00"); } catch { refused = true; }
+                if (!refused || File.Exists(fresh) || new FileInfo(exe).Length != 30000) throw new Exception("bad hash accepted");
+                File.WriteAllBytes(fresh, data);
+                Updater.Swap(exe, fresh, Updater.Hash(fresh).ToUpperInvariant());
+                if (new FileInfo(exe).Length != 40000 || !File.Exists(exe + ".old") || File.Exists(fresh)) throw new Exception("swap");
+                File.Delete(exe);
+                File.Delete(exe + ".old");
+                log.AppendLine("     version " + Updater.Text(Updater.Current) + (Updater.IsDev ? " (dev build)" : ""));
+                ShowUpdate(new Updater.Info { Version = new Version(9, 9, 9, 0), Tag = "v9.9.9", Notes = "화면 확인용 안내" });
+            });
+            step("people", delegate
+            {
+                UpdateLayout();
+                UpdateAxis();
+                CatMap map = cat.Map;
+                if (map == null || !map.Valid || map.Seats.Count != map.Rooms.Count || map.Names.Count != map.Rooms.Count) throw new Exception("no map");
+                var smoker = new Person { Name = "테스트", Outfit = "vest", Glasses = true, Break = "smoke", BreakEvery = 60, BreakFor = 5 };
+                var roamer = new Person { Name = "산책", Outfit = "padding", Hair = "long", Item = "lunchbag", Habit = "wander", Break = "none" };
+                var petter = new Person { Name = "단발", Hair = "bob", Break = "cat,coffee", BreakEvery = 60, BreakFor = 3 };
+                var a = new PersonSim(smoker, 0, 5);
+                var b = new PersonSim(roamer, 1, 6);
+                var c3 = new PersonSim(petter, 2, 8);
+                var kitty = new CatLayer(12);
+                kitty.SetMap(map);
+                kitty.Active = true;
+                DateTime now = new DateTime(2026, 1, 5, 9, 0, 0);
+                double outA = 0, outB = 0, walkA = 0, walkB = 0, pet = 0, sip = 0;
+                var seen = new HashSet<string>();
+                Rect world = new Rect(map.OutsideX - 30, map.Plan.Top - 10, map.Plan.Width + 80, map.Plan.Height + 60);
+                for (int i = 0; i < 3 * 3600 * 20; i++)
+                {
+                    kitty.Step(0.05, null);
+                    a.Step(0.05, now, map, kitty, false);
+                    b.Step(0.05, now, map, kitty, false);
+                    c3.Step(0.05, now, map, kitty, false);
+                    now = now.AddSeconds(0.05);
+                    if (c3.ModeName == "Pet") pet += 0.05;
+                    if (c3.ModeName == "Sip") sip += 0.05;
+                    if (double.IsNaN(c3.Pos.X) || !world.Contains(c3.Pos) || !map.Walkable(kitty.Pos)) throw new Exception("lost at step " + i + ": " + c3.Pos + " / cat " + kitty.Pos);
+                    seen.Add(a.ModeName);
+                    if (a.ModeName == "Out") outA += 0.05;
+                    if (b.ModeName == "Out") outB += 0.05;
+                    if (a.ModeName == "Walk") walkA += 0.05;
+                    if (b.ModeName == "Walk") walkB += 0.05;
+                    if (double.IsNaN(a.Pos.X) || double.IsNaN(b.Pos.Y) || !world.Contains(a.Pos) || !world.Contains(b.Pos)) throw new Exception("lost at step " + i + ": " + a.Pos + " / " + b.Pos);
+                }
+                log.AppendLine("     3 h: smoker outside " + (int)outA + " s, walking " + (int)walkA + " s; roamer outside " + (int)outB + " s, walking " + (int)walkB + " s; third one with the cat " + (int)pet + " s, coffee " + (int)sip + " s");
+                if (outA < 3 * 170 || outA > 3 * 300 + 2) throw new Exception("smoke breaks took " + outA + " s");
+                if (outB != 0 || walkB < walkA * 1.2) throw new Exception("roamer");
+                if (walkA < 1500) throw new Exception("the one with a desk hardly goes anywhere: " + walkA + " s");
+                if (sip < 200 || sip > 2 * 180 + 4 || pet < 30 || pet > 180 + 4) throw new Exception("cat " + pet + " s, coffee " + sip + " s");
+                if (PersonSim.KindAt(petter, new DateTime(2026, 1, 5, 10, 51, 0)) != "cat" || PersonSim.KindAt(petter, new DateTime(2026, 1, 5, 11, 51, 0)) != "coffee" || PersonSim.KindAt(smoker, now) != "smoke") throw new Exception("turns");
+                if (!seen.Contains("Desk") || !seen.Contains("Walk") || !seen.Contains("Visit")) throw new Exception("modes " + string.Join(",", seen));
+                if (!PersonSim.InBreak(smoker, new DateTime(2026, 1, 5, 14, 52, 0)) || PersonSim.InBreak(smoker, new DateTime(2026, 1, 5, 14, 56, 0)) || PersonSim.InBreak(roamer, new DateTime(2026, 1, 5, 14, 52, 0))) throw new Exception("break clock");
+
+                string keep = Store.FilePath;
+                try
+                {
+                    Store.FilePath = IOPath.Combine(dir, "people.json");
+                    Plan.People.Add(roamer);
+                    Store.Save(Plan);
+                    Plan q = Store.Load();
+                    Person r = q.People[q.People.Count - 1];
+                    if (q.People.Count != Plan.People.Count || r.Name != "산책" || r.Outfit != "padding" || r.Hair != "long" || r.Item != "lunchbag" || r.Habit != "wander" || r.Break != "none") throw new Exception("people round trip");
+                    if (PersonSim.Kinds(new Person { Break = "Cat, coffee/cat" }).Count != 2 || PersonSim.Kinds(r).Count != 0) throw new Exception("kinds");
+                }
+                finally
+                {
+                    Plan.People.Remove(roamer);
+                    Store.FilePath = keep;
+                }
+                var pd = new PersonDialog(this, petter, map.Names, false);
+                pd.Show();
+                pd.UpdateLayout();
+                SavePng((FrameworkElement)VisualTreeHelper.GetChild(pd, 0), IOPath.Combine(dir, "person-dialog.png"));
+                pd.Close();
+                PersonArt.SaveSheet(IOPath.Combine(dir, "people.png"));
+                PersonArt.SavePair(IOPath.Combine(dir, "smoke-together.png"));
+            });
+            step("lunch", delegate
+            {
+                int f, u;
+                if (!LunchSpot.ParseSpan("11:30-12:00", out f, out u) || f != 690 || u != 720) throw new Exception("span");
+                if (!LunchSpot.ParseSpan(" 12시 ~ 13시 30분 ", out f, out u) || f != 720 || u != 810) throw new Exception("span in words " + f + " " + u);
+                if (!LunchSpot.ParseSpan("1130-1200", out f, out u) || f != 690 || u != 720) throw new Exception("span without colons");
+                if (LunchSpot.ParseSpan("", out f, out u) || LunchSpot.ParseSpan("25:00-26:00", out f, out u) || LunchSpot.ParseSpan("12:00-12:00", out f, out u) || LunchSpot.ParseSpan("점심", out f, out u)) throw new Exception("bad span taken");
+                if (LunchSpot.TimeText(690) != "11:30" || LunchSpot.TimeText(545) != "9:05") throw new Exception("time text");
+                if (!LunchSpot.On(690, 720, new DateTime(2026, 1, 5, 11, 30, 0)) || LunchSpot.On(690, 720, new DateTime(2026, 1, 5, 12, 0, 0)) || !LunchSpot.On(1380, 60, new DateTime(2026, 1, 5, 0, 30, 0))) throw new Exception("clock");
+
+                UpdateLayout();
+                UpdateAxis();
+                CatMap map = cat.Map;
+                if (map == null || !map.Valid || map.Floor.Count != map.Rooms.Count) throw new Exception("no map");
+                Person[] folk =
+                {
+                    new Person { Name = "조끼", Outfit = "vest", Glasses = true, Break = "smoke", BreakEvery = 60, BreakFor = 5 },
+                    new Person { Name = "도시락", Outfit = "padding", Hair = "long", Item = "lunchbag", Habit = "wander", Break = "none" },
+                    new Person { Name = "단발", Hair = "bob", Break = "cat,coffee", BreakEvery = 60, BreakFor = 3 },
+                    new Person { Name = "파마", Outfit = "vest", Hair = "perm", Color = "카키", Break = "smoke", BreakEvery = 60, BreakFor = 5 },
+                    new Person { Name = "막내", Outfit = "hoodie", Break = "walk", BreakEvery = 30, BreakFor = 4 },
+                };
+                var sims = new List<PersonSim>();
+                for (int i = 0; i < folk.Length; i++) sims.Add(new PersonSim(folk[i], i, 40 + i));
+                sims[3].OutRank = 1;
+                sims[4].OutRank = 2;
+                foreach (PersonSim x in sims) x.OutMates = 3;
+                LunchSpot spot = LunchSpot.Make(map, sims, "");
+                if (spot == null || spot.Seats.Count != sims.Count || spot.Room < 0 || spot.Room >= map.Rooms.Count || !spot.Boxed[1] || spot.Boxed[0]) throw new Exception("no table");
+                for (int i = 0; i < sims.Count; i++)
+                    for (int k = i + 1; k < sims.Count; k++)
+                        if ((spot.Seats[i] - spot.Seats[k]).Length < 40) throw new Exception("seats " + i + " and " + k + " too close");
+                string named = map.Names[map.Rooms.Count - 1];
+                if (LunchSpot.Make(map, sims, " " + named.ToUpperInvariant() + " ").Room != map.Names.FindIndex(x => string.Equals(x.Trim(), named.Trim(), StringComparison.OrdinalIgnoreCase))) throw new Exception("room by name");
+                foreach (PersonSim x in sims) x.Lunch = spot;
+
+                var kitty = new CatLayer(14);
+                kitty.SetMap(map);
+                kitty.Active = true;
+                DateTime now = new DateTime(2026, 1, 5, 11, 20, 0);
+                var ate = new double[sims.Count];
+                double seated = -1, cleared = -1;
+                Rect world = new Rect(map.OutsideX - 30, map.Plan.Top - 10, map.Plan.Width + 80, map.Plan.Height + 60);
+                for (int i = 0; i < 55 * 60 * 20; i++)       // 11:20 to 12:15
+                {
+                    bool on = LunchSpot.On(690, 720, now);
+                    kitty.Step(0.05, null);
+                    int at = 0, busy = 0;
+                    for (int k = 0; k < sims.Count; k++)
+                    {
+                        PersonSim x = sims[k];
+                        x.Step(0.05, now, map, kitty, on);
+                        if (double.IsNaN(x.Pos.X) || double.IsNaN(x.Pos.Y) || !world.Contains(x.Pos)) throw new Exception(x.Who.Name + " lost at step " + i + ": " + x.Pos);
+                        if (x.ModeName == "Lunch")
+                        {
+                            at++;
+                            ate[k] += 0.05;
+                            if ((x.Pos - spot.Seats[k]).Length > 0.5) throw new Exception(x.Who.Name + " is not on the seat");
+                        }
+                        if (x.AtLunch) busy++;
+                        if (!on && now.Hour == 11 && x.AtLunch) throw new Exception(x.Who.Name + " went early");
+                    }
+                    now = now.AddSeconds(0.05);
+                    double sinceStart = (now - new DateTime(2026, 1, 5, 11, 30, 0)).TotalSeconds, sinceEnd = (now - new DateTime(2026, 1, 5, 12, 0, 0)).TotalSeconds;
+                    if (seated < 0 && at == sims.Count) seated = sinceStart;
+                    if (cleared < 0 && sinceEnd > 0 && busy == 0) cleared = sinceEnd;
+                }
+                log.AppendLine("     table for " + sims.Count + " in '" + map.Names[spot.Room] + "': all seated after " + (int)seated + " s, all up " + (int)cleared + " s after the end, eating "
+                    + (int)ate.Min() + " to " + (int)ate.Max() + " s");
+                if (seated < 0 || seated > 240) throw new Exception("not everybody sat down: " + seated);
+                if (cleared < 0 || cleared > 10) throw new Exception("still at the table " + cleared + " s after lunch");
+                if (ate.Min() < 1800 - 240 || ate.Max() > 1800 + 4) throw new Exception("eating " + ate.Min() + " to " + ate.Max() + " s");
+                if (sims.Any(x => x.AtLunch || x.ModeName == "Lunch")) throw new Exception("somebody stayed");
+
+                // the picture: the people of this plan at their table
+                if (people.Sims.Count > 0)
+                {
+                    people.ShowLunch(true);
+                    if (people.Lunch == null || people.Sims.Any(x => x.ModeName != "Lunch")) throw new Exception("still picture");
+                    UpdateLayout();
+                    SavePng(root, IOPath.Combine(dir, "lunch.png"));
+                    people.ShowLunch(false);
+                    UpdateLayout();
+                    if (people.Sims.Any(x => x.ModeName == "Lunch")) throw new Exception("did not get up");
+                }
+                string keep = Store.FilePath;
+                string lunchWas = Plan.Lunch, roomWas = Plan.LunchRoom;
+                try
+                {
+                    Store.FilePath = IOPath.Combine(dir, "lunch.json");
+                    Plan.Lunch = "11:30-12:00";
+                    Plan.LunchRoom = named;
+                    Store.Save(Plan);
+                    Plan q = Store.Load();
+                    if (q.Lunch != "11:30-12:00" || q.LunchRoom != named.Trim()) throw new Exception("round trip");
+                }
+                finally
+                {
+                    Plan.Lunch = lunchWas;
+                    Plan.LunchRoom = roomWas;
+                    Store.FilePath = keep;
+                }
+            });
+            step("cat", delegate
+            {
+                UpdateLayout();
+                UpdateAxis();
+                CatMap map = cat.Map;
+                if (map == null || !map.Valid) throw new Exception("no map");
+                var c = new CatLayer(11);
+                c.SetMap(map);
+                var seen = new HashSet<string>();
+                int inWall = 0;
+                for (int i = 0; i < 90000; i++)
+                {
+                    Point? mouse = null;
+                    if (i % 900 < 220) mouse = new Point(map.Rooms[0].X + (i % 37) * 4, map.Rooms[0].Y + 20 + (i % 11) * 3);
+                    c.Step(0.033, mouse);
+                    seen.Add(c.ModeName);
+                    if (double.IsNaN(c.Pos.X) || double.IsNaN(c.Pos.Y)) throw new Exception("NaN at step " + i);
+                    if (!map.Walkable(c.Pos)) { inWall++; if (inWall == 1) log.AppendLine("     first off-path point " + c.Pos + " at step " + i + " (" + c.ModeName + ")"); }
+                }
+                log.AppendLine("     cat modes: " + string.Join(",", seen) + "  travelled " + (int)c.Travelled + "px  rooms " + map.Rooms.Count + "  lanes " + map.LaneY.Count + "  naps " + map.Naps.Count);
+                if (seen.Count < 6) throw new Exception("only saw " + string.Join(",", seen));
+                if (c.Travelled < 5000) throw new Exception("barely moved: " + c.Travelled);
+                if (inWall > 0) throw new Exception("stepped through a wall " + inWall + " times");
+                CatArt.SaveSheet(IOPath.Combine(dir, "cat.png"));
+            });
+            step("search", delegate
+            {
+                string q = roomViews[0].TileList[0].Item.Name.ToLowerInvariant();
+                search.Text = q;
+                int n = Matches(q).Count;
+                if (n < 1) throw new Exception("matches " + n);
+            });
+            step("hints", delegate
+            {
+                string a = PathInfo.Hint("\\\\192.168.0.10\\설계팀\\1팀\\A"), b = PathInfo.Hint("R:\\02. X"), c = PathInfo.Hint("\\\\192.168.0.20");
+                if (a != "192.168.0.10 › 설계팀 › 1팀" || b != "R: 드라이브" || c != "192.168.0.20") throw new Exception(a + " | " + b + " | " + c);
+                if (PathInfo.Kind("\\\\h\\s") != 1 || PathInfo.Kind("\\\\h\\s\\d") != 0 || PathInfo.Kind("R:\\") != 1 || PathInfo.Kind("https://a.b/c") != 2) throw new Exception("kind");
+            });
+            UpdateLayout();
+            UpdateAxis();
+            Dispatcher.Invoke(new Action(delegate { }), DispatcherPriority.ApplicationIdle);
+            try { SavePng(root, IOPath.Combine(dir, "after.png")); log.AppendLine("ok   second snapshot"); }
+            catch (Exception ex) { log.AppendLine("FAIL second snapshot: " + ex); }
+            File.WriteAllText(IOPath.Combine(dir, "selftest.txt"), log.ToString(), Encoding.UTF8);
+        }
+
+        // ---------------------------------------------------------- status / search / keys
+        public void SetStatus(string msg)
+        {
+            status.Text = msg;
+            status.Foreground = Ui.B(Ui.Ink);
+            if (statusTimer == null)
+            {
+                statusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+                statusTimer.Tick += delegate { statusTimer.Stop(); status.Text = HintText; status.Foreground = Ui.B(Ui.Sub); };
+            }
+            statusTimer.Stop();
+            statusTimer.Start();
+        }
+
+        List<Tile> Matches(string q)
+        {
+            var list = new List<Tile>();
+            foreach (RoomView rv in roomViews)
+                foreach (Tile t in rv.TileList)
+                    if (t.Item.Name.ToLowerInvariant().Contains(q) || t.Item.Path.ToLowerInvariant().Contains(q)) list.Add(t);
+            return list;
+        }
+
+        void ApplySearch(bool announce)
+        {
+            string q = search == null ? "" : search.Text.Trim().ToLowerInvariant();
+            if (q.Length == 0)
+            {
+                foreach (RoomView rv in roomViews) foreach (Tile t in rv.TileList) t.Opacity = 1;
+                return;
+            }
+            List<Tile> hit = Matches(q);
+            foreach (RoomView rv in roomViews) foreach (Tile t in rv.TileList) t.Opacity = hit.Contains(t) ? 1 : 0.2;
+            if (announce) SetStatus(hit.Count == 0 ? "찾는 폴더가 없어요" : hit.Count + "개 찾음  ·  Enter로 첫 번째 폴더 열기");
+        }
+
+        void OnKey(object s, KeyEventArgs e)
+        {
+            if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control) { search.Focus(); search.SelectAll(); e.Handled = true; }
+            else if (e.Key == Key.Escape && search.Text.Length > 0) { search.Clear(); e.Handled = true; }
+            else if (e.Key == Key.Enter && search.IsKeyboardFocused && search.Text.Trim().Length > 0)
+            {
+                List<Tile> hit = Matches(search.Text.Trim().ToLowerInvariant());
+                if (hit.Count > 0) Open(hit[0].Item);
+                e.Handled = true;
+            }
+        }
+
+        // ---------------------------------------------------------- open / add / drop
+        public void Open(Item it)
+        {
+            string p = it.Path;
+            if (string.IsNullOrWhiteSpace(p)) return;
+            string label = it.Name;
+            SetStatus("여는 중…  " + label);
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try { Process.Start(new ProcessStartInfo(p) { UseShellExecute = true }); }
+                catch (Exception ex)
+                {
+                    string m = ex.Message;
+                    Dispatcher.BeginInvoke(new Action(delegate { SetStatus("열 수 없어요: " + label + "  —  " + m); }));
+                }
+            });
+        }
+
+        public static Tile FindTile(object source)
+        {
+            var d = source as DependencyObject;
+            while (d != null && !(d is Tile) && !(d is RoomView))
+                d = d is Visual ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d);
+            return d as Tile;
+        }
+
+        bool AddPath(Room room, string path, int index)
+        {
+            path = (path ?? "").Trim().Trim('"');
+            if (path.Length == 0) return false;
+            foreach (Item e in room.Items) if (string.Equals(e.Path, path, StringComparison.OrdinalIgnoreCase)) return false;
+            var it = new Item { Name = PathInfo.DefaultName(path), Path = path };
+            if (index < 0 || index > room.Items.Count) room.Items.Add(it); else room.Items.Insert(index, it);
+            return true;
+        }
+
+        public void HandleDrop(RoomView rv, DragEventArgs e)
+        {
+            Tile target = FindTile(e.OriginalSource);
+            if (DragTile != null && e.Data.GetDataPresent(DragFormat))
+            {
+                Tile src = DragTile;
+                if (target == src) return;
+                src.Room.Items.Remove(src.Item);
+                int at = target != null ? rv.Room.Items.IndexOf(target.Item) : -1;
+                if (at < 0) rv.Room.Items.Add(src.Item); else rv.Room.Items.Insert(at, src.Item);
+                e.Effects = DragDropEffects.Move;
+                Commit();
+                return;
+            }
+            var paths = new List<string>();
+            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                var arr = e.Data.GetData(DataFormats.FileDrop) as string[];
+                if (arr != null) paths.AddRange(arr);
+            }
+            else if (e.Data.GetDataPresent(DataFormats.UnicodeText))
+            {
+                string text = e.Data.GetData(DataFormats.UnicodeText) as string;
+                if (text != null)
+                    foreach (string line in text.Split('\n'))
+                    {
+                        string v = line.Trim().Trim('"');
+                        if (PathInfo.LooksLikePath(v)) paths.Add(v);
+                    }
+            }
+            int index = target != null ? rv.Room.Items.IndexOf(target.Item) : -1, added = 0;
+            foreach (string p in paths)
+                if (AddPath(rv.Room, p, index < 0 ? -1 : index + added)) added++;
+            // never report Move for things dragged in from Explorer
+            e.Effects = added == 0 ? DragDropEffects.None : ((e.AllowedEffects & DragDropEffects.Link) != 0 ? DragDropEffects.Link : DragDropEffects.Copy);
+            if (added > 0) { SetStatus(rv.Room.Name + "에 " + added + "개 넣었어요"); Commit(); }
+            else SetStatus(paths.Count > 0 ? "이미 이 방에 있는 폴더예요" : "폴더 경로가 있는 항목만 넣을 수 있어요");
+        }
+
+        static List<string> ClipboardPaths()
+        {
+            var list = new List<string>();
+            try
+            {
+                if (Clipboard.ContainsFileDropList()) foreach (string s in Clipboard.GetFileDropList()) list.Add(s);
+                else if (Clipboard.ContainsText())
+                    foreach (string line in Clipboard.GetText().Split('\n'))
+                    {
+                        string v = line.Trim().Trim('"');
+                        if (PathInfo.LooksLikePath(v)) list.Add(v);
+                    }
+            }
+            catch { }
+            return list;
+        }
+
+        public void AddItemDialog(Room room)
+        {
+            string[] res = FormDialog.Ask(this, room.Name + "에 폴더 추가", new[] { "이름 (비워 두면 폴더 이름)", "경로  ·  예) \\\\192.168.0.10\\공유폴더  또는  R:\\프로젝트" }, new[] { "", "" }, 1);
+            if (res == null) return;
+            string path = res[1].Trim().Trim('"');
+            if (path.Length == 0) return;
+            var it = new Item { Name = res[0].Length > 0 ? res[0] : PathInfo.DefaultName(path), Path = path };
+            room.Items.Add(it);
+            Commit();
+        }
+
+        // ---------------------------------------------------------- menus
+        static string Esc(string s) { return (s ?? "").Replace("_", "__"); }
+
+        static MenuItem MI(string header, Action act)
+        {
+            var m = new MenuItem { Header = header };
+            if (act != null) m.Click += delegate { act(); };
+            return m;
+        }
+
+        ContextMenu lastMenu;
+
+        void Popup(ContextMenu m, UIElement target, PlacementMode mode)
+        {
+            lastMenu = m;
+            m.FontFamily = Ui.Body;
+            m.FontSize = 12.5;
+            m.PlacementTarget = target;
+            m.Placement = mode;
+            m.IsOpen = true;
+        }
+
+        public void ShowItemMenu(RoomView rv, Tile tile)
+        {
+            Item it = tile.Item;
+            Room room = rv.Room;
+            var m = new ContextMenu();
+            m.Items.Add(MI("열기", delegate { Open(it); }));
+            m.Items.Add(MI("경로 복사", delegate { try { Clipboard.SetText(it.Path); SetStatus("경로를 복사했어요"); } catch { } }));
+            m.Items.Add(MI("이름·경로 수정…", delegate
+            {
+                string[] res = FormDialog.Ask(this, "폴더 수정", new[] { "이름", "경로" }, new[] { it.Name, it.Path }, 1);
+                if (res == null || res[1].Length == 0) return;
+                it.Path = res[1].Trim().Trim('"');
+                it.Name = res[0].Length > 0 ? res[0] : PathInfo.DefaultName(it.Path);
+                Commit();
+            }));
+            var move = new MenuItem { Header = "다른 방으로 옮기기" };
+            foreach (Row row in Plan.Rows)
+                foreach (Room other in row.Rooms)
+                {
+                    if (other == room) continue;
+                    Room dest = other;
+                    move.Items.Add(MI(Esc(other.Name), delegate { room.Items.Remove(it); dest.Items.Add(it); Commit(); }));
+                }
+            move.IsEnabled = move.Items.Count > 0;
+            m.Items.Add(move);
+            m.Items.Add(new Separator());
+            m.Items.Add(MI("방에서 빼기", delegate { room.Items.Remove(it); SetStatus(it.Name + " — 방에서 뺐어요 (실제 폴더는 그대로예요)"); Commit(); }));
+            Popup(m, tile, PlacementMode.MousePoint);
+        }
+
+        public void ShowRoomMenu(RoomView rv)
+        {
+            Room room = rv.Room;
+            Row row = rv.Row;
+            int ri = Plan.Rows.IndexOf(row), ci = row.Rooms.IndexOf(room);
+            var m = new ContextMenu();
+            m.Items.Add(MI("폴더 추가…", delegate { AddItemDialog(room); }));
+            List<string> clip = ClipboardPaths();
+            MenuItem paste = MI("복사한 폴더 붙여넣기", delegate
+            {
+                int added = 0;
+                foreach (string p in clip) if (AddPath(room, p, -1)) added++;
+                if (added > 0) { SetStatus(room.Name + "에 " + added + "개 넣었어요"); Commit(); }
+            });
+            paste.IsEnabled = clip.Count > 0;
+            m.Items.Add(paste);
+            m.Items.Add(new Separator());
+            m.Items.Add(MI("방 이름 바꾸기…", delegate
+            {
+                string[] res = FormDialog.Ask(this, "방 이름 바꾸기", new[] { "방 이름" }, new[] { room.Name }, -1);
+                if (res == null || res[0].Length == 0) return;
+                room.Name = res[0];
+                Commit();
+            }));
+            var color = new MenuItem { Header = "바닥 색" };
+            foreach (Tone t in Tone.All)
+            {
+                Tone tt = t;
+                MenuItem mi = MI(t.Label, delegate { room.Color = tt.Key; Commit(); });
+                mi.Icon = new Border { Width = 14, Height = 14, CornerRadius = new CornerRadius(4), Background = Ui.B(t.Floor), BorderBrush = Ui.B(t.Accent), BorderThickness = new Thickness(1.5) };
+                color.Items.Add(mi);
+            }
+            m.Items.Add(color);
+            var decor = new MenuItem { Header = "가구" };
+            for (int i = 0; i < DecorKeys.Length; i++)
+            {
+                string key = DecorKeys[i];
+                MenuItem mi = MI(DecorLabels[i], delegate { room.Decor = key; Commit(); });
+                mi.IsChecked = room.Decor == key;
+                decor.Items.Add(mi);
+            }
+            m.Items.Add(decor);
+            var size = new MenuItem { Header = "크기" };
+            size.Items.Add(MI("방 넓히기", delegate { room.Width = Store.Clamp(room.Width * 1.25, 0.4, 4); Commit(); }));
+            size.Items.Add(MI("방 좁히기", delegate { room.Width = Store.Clamp(room.Width * 0.8, 0.4, 4); Commit(); }));
+            size.Items.Add(new Separator());
+            size.Items.Add(MI("이 줄 높이기", delegate { row.Height = Store.Clamp(row.Height * 1.2, 0.4, 4); Commit(); }));
+            size.Items.Add(MI("이 줄 낮추기", delegate { row.Height = Store.Clamp(row.Height / 1.2, 0.4, 4); Commit(); }));
+            m.Items.Add(size);
+            var move = new MenuItem { Header = "방 옮기기" };
+            MenuItem ml = MI("왼쪽으로", delegate { row.Rooms.RemoveAt(ci); row.Rooms.Insert(ci - 1, room); Commit(); });
+            ml.IsEnabled = ci > 0;
+            MenuItem mr = MI("오른쪽으로", delegate { row.Rooms.RemoveAt(ci); row.Rooms.Insert(ci + 1, room); Commit(); });
+            mr.IsEnabled = ci < row.Rooms.Count - 1;
+            MenuItem mu = MI("윗줄로", delegate { MoveRoomToRow(row, room, ri - 1); });
+            mu.IsEnabled = ri > 0;
+            MenuItem md = MI("아랫줄로", delegate { MoveRoomToRow(row, room, ri + 1); });
+            md.IsEnabled = ri < Plan.Rows.Count - 1;
+            move.Items.Add(ml); move.Items.Add(mr); move.Items.Add(mu); move.Items.Add(md);
+            m.Items.Add(move);
+            m.Items.Add(new Separator());
+            m.Items.Add(MI("방 나누기…", delegate { SplitRoomDialog(row, room); }));
+            var merge = new MenuItem { Header = "옆방과 합치기" };
+            if (ci > 0)
+            {
+                Room leftRoom = row.Rooms[ci - 1];
+                merge.Items.Add(MI("왼쪽 방  ·  " + Esc(leftRoom.Name), delegate { MergeRooms(row, room, leftRoom); }));
+            }
+            if (ci < row.Rooms.Count - 1)
+            {
+                Room rightRoom = row.Rooms[ci + 1];
+                merge.Items.Add(MI("오른쪽 방  ·  " + Esc(rightRoom.Name), delegate { MergeRooms(row, room, rightRoom); }));
+            }
+            merge.IsEnabled = merge.Items.Count > 0;
+            m.Items.Add(merge);
+            m.Items.Add(MI("오른쪽에 방 추가…", delegate { AddRoom(row, ci + 1); }));
+            m.Items.Add(MI("아래에 새 줄 추가…", delegate { var nr = new Row(); Plan.Rows.Insert(ri + 1, nr); AddRoom(nr, 0); }));
+            m.Items.Add(new Separator());
+            m.Items.Add(MI("방 없애기", delegate { DeleteRoom(row, room); }));
+            Popup(m, rv, PlacementMode.MousePoint);
+        }
+
+        void ShowMainMenu()
+        {
+            var m = new ContextMenu();
+            m.Items.Add(MI("방 추가…", delegate { AddRoomAtEnd(); }));
+            m.Items.Add(MI("평면 구성 바꾸기…  ·  방 " + LayoutDialog.MinRooms + "~" + LayoutDialog.MaxRooms + "개", delegate { ChangeLayout(); }));
+            m.Items.Add(MI("즐겨찾기 폴더 가져오기 (새 방)", delegate { ImportQuickAccess(); }));
+            m.Items.Add(MI("평면도 이름 바꾸기…", delegate { RenamePlan(); }));
+            m.Items.Add(new Separator());
+            MenuItem pin = MI("바탕화면에 붙이기 (다른 창 뒤에 깔림)", delegate { TogglePin(); });
+            pin.IsChecked = Plan.Pinned;
+            m.Items.Add(pin);
+            bool auto = AutoStart;
+            MenuItem au = MI("윈도우 시작할 때 자동 실행", delegate { SetAutoStart(!auto); Plan.AutoStart = !auto; Save(); SetStatus(!auto ? "이제 윈도우를 켜면 자동으로 켜져요" : "자동 실행을 껐어요"); });
+            au.IsChecked = auto;
+            m.Items.Add(au);
+            MenuItem bgm = MI("창을 닫아도 계속 켜 두기 (알림 영역 아이콘)", delegate
+            {
+                Plan.Background = !Plan.Background;
+                Save();
+                SetStatus(Plan.Background ? "창을 닫아도 알림 영역에서 계속 켜져 있어요" : "이제 창을 닫으면 완전히 꺼져요");
+            });
+            bgm.IsChecked = Plan.Background;
+            m.Items.Add(bgm);
+            MenuItem cm = MI("고양이 풀어놓기", delegate { Plan.Cat = !Plan.Cat; ApplyCat(); Save(); });
+            cm.IsChecked = Plan.Cat;
+            m.Items.Add(cm);
+            MenuItem tdm = MI("체크리스트 보이기 (오른쪽)", delegate { ToggleTodo(); });
+            tdm.IsChecked = Plan.TodoShown;
+            m.Items.Add(tdm);
+            var ppl = new MenuItem { Header = "동료 캐릭터" };
+            for (int i = 0; i < Plan.People.Count; i++)
+            {
+                Person who = Plan.People[i];
+                int idx = i;
+                var pm = new MenuItem { Header = Esc(who.Name) };
+                MenuItem send = MI("지금 쉬러 보내기", delegate { people.ForceBreak(idx); SetStatus(who.Name + " — " + Math.Round(who.BreakFor, 1) + "분 쉬고 와요"); });
+                send.IsEnabled = PersonSim.Kinds(who).Count > 0;
+                pm.Items.Add(send);
+                pm.Items.Add(MI("수정…", delegate { EditPerson(who); }));
+                pm.Items.Add(MI("삭제", delegate { Plan.People.Remove(who); ApplyPeople(); Save(); }));
+                ppl.Items.Add(pm);
+            }
+            if (Plan.People.Count > 0) ppl.Items.Add(new Separator());
+            int lunchA, lunchB;
+            bool hasLunch = LunchSpot.ParseSpan(Plan.Lunch, out lunchA, out lunchB);
+            ppl.Items.Add(MI("같이 점심 먹는 시간…  ·  " + (hasLunch ? LunchSpot.TimeText(lunchA) + "~" + LunchSpot.TimeText(lunchB) : "없음"), delegate { EditLunch(); }));
+            MenuItem eatNow = MI("지금 모여서 먹어 보기 (1분)", delegate { people.ForceLunch(1); SetStatus("다 같이 식탁으로 모여요  ·  1분 뒤에 자리로 돌아가요"); });
+            eatNow.IsEnabled = Plan.People.Count > 0;
+            ppl.Items.Add(eatNow);
+            ppl.Items.Add(new Separator());
+            MenuItem addPerson = MI("새 동료 추가…", delegate { EditPerson(null); });
+            addPerson.IsEnabled = Plan.People.Count < 6;
+            ppl.Items.Add(addPerson);
+            m.Items.Add(ppl);
+            double opacityBefore = Plan.Opacity;
+            var op = new MenuItem { Header = "투명도" };
+            var opText = new TextBlock { Width = 84, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Text = "불투명도 " + (int)Math.Round(Plan.Opacity * 100) + "%" };
+            var slider = new Slider { Minimum = 30, Maximum = 100, Value = Math.Round(Plan.Opacity * 100), Width = 150, SmallChange = 5, LargeChange = 10, TickFrequency = 5, IsSnapToTickEnabled = true, VerticalAlignment = VerticalAlignment.Center, Focusable = false };
+            slider.ValueChanged += delegate
+            {
+                Plan.Opacity = slider.Value / 100;
+                opText.Text = "불투명도 " + (int)slider.Value + "%";
+                ApplyOpacity();
+            };
+            var opRow = new StackPanel { Orientation = Orientation.Horizontal };
+            opRow.Children.Add(slider);
+            opRow.Children.Add(opText);
+            op.Items.Add(new MenuItem { Header = opRow, StaysOpenOnClick = true });
+            op.Items.Add(new Separator());
+            foreach (int pct in new[] { 100, 90, 80, 70, 60, 50, 40 })
+            {
+                int v = pct;
+                MenuItem oi = MI(v == 100 ? "또렷하게 (100%)" : v + "%", delegate { SetOpacity(v / 100.0); });
+                oi.IsChecked = Math.Abs(Plan.Opacity * 100 - v) < 0.5;
+                op.Items.Add(oi);
+            }
+            m.Items.Add(op);
+            m.Closed += delegate { if (Plan.Opacity != opacityBefore) Save(); };
+            m.Items.Add(new Separator());
+            m.Items.Add(MI("설정 파일 열기 (plan.json)", delegate { Save(); try { Process.Start("notepad.exe", "\"" + Store.FilePath + "\""); } catch { } }));
+            m.Items.Add(MI("설정 파일 다시 읽기", delegate { loadError = null; LoadPlan(); Rebuild(); ApplyCat(); ApplyPeople(); ApplyTodo(); ApplyOpacity(); SetStatus(loadError == null ? "다시 읽었어요" : "plan.json을 읽지 못했어요: " + loadError); }));
+            m.Items.Add(new Separator());
+            m.Items.Add(MI("업데이트 확인  ·  지금 " + Updater.Text(Updater.Current) + (Updater.IsDev ? " (개발판)" : ""), delegate { CheckUpdate(true); }));
+            MenuItem ua = MI("새 버전이 올라오면 알려주기", delegate { Plan.AutoUpdate = !Plan.AutoUpdate; Save(); });
+            ua.IsChecked = Plan.AutoUpdate;
+            m.Items.Add(ua);
+            m.Items.Add(MI("GitHub 페이지 열기", delegate { try { Process.Start(Updater.Site); } catch { } }));
+            m.Items.Add(new Separator());
+            m.Items.Add(MI("끝내기", delegate { Quit(); }));
+            Popup(m, menuBtn, PlacementMode.Bottom);
+        }
+
+        // ---------------------------------------------------------- whole-plan layout
+        int RoomCount { get { return Plan.Rows.Sum(r => r.Rooms.Count); } }
+
+        bool CanAddRooms(int more)
+        {
+            if (RoomCount + more <= LayoutDialog.MaxRooms) return true;
+            SetStatus("방은 " + LayoutDialog.MaxRooms + "개까지 둘 수 있어요 (지금 " + RoomCount + "개)");
+            return false;
+        }
+
+        bool CanRemoveRoom()
+        {
+            if (RoomCount > LayoutDialog.MinRooms) return true;
+            SetStatus("방은 " + LayoutDialog.MinRooms + "개 이상 있어야 해요");
+            return false;
+        }
+
+        static string NewRoomName(IEnumerable<Room> rooms)
+        {
+            var names = new HashSet<string>(rooms.Select(x => x.Name));
+            if (!names.Contains("새 방")) return "새 방";
+            for (int i = 2; ; i++) if (!names.Contains("새 방 " + i)) return "새 방 " + i;
+        }
+
+        // Puts the rooms into rows of the given sizes. The rooms keep their order; if there are too many, the last ones
+        // are folded into the last room that stays; if there are too few, empty rooms are added. Returns how many were added
+        // (negative: how many went).
+        int ApplyLayout(int[] shape)
+        {
+            var all = new List<Room>();
+            foreach (Row r in Plan.Rows) all.AddRange(r.Rooms);
+            int n = shape.Sum(), before = all.Count;
+            if (n < 1 || shape.Any(k => k < 1)) return 0;
+            if (all.Count > n)
+            {
+                Room keep = all[n - 1];
+                for (int i = n; i < all.Count; i++)
+                    foreach (Item it in all[i].Items)
+                        if (!keep.Items.Any(x => string.Equals(x.Path, it.Path, StringComparison.OrdinalIgnoreCase))) keep.Items.Add(it);
+                all.RemoveRange(n, all.Count - n);
+            }
+            var used = new HashSet<string>();
+            foreach (Room r in all) used.Add(r.Color);
+            while (all.Count < n)
+            {
+                Tone tone = Tone.Unused(used, all.Count);
+                used.Add(tone.Key);
+                all.Add(new Room { Name = NewRoomName(all), Color = tone.Key, Decor = DecorKeys[all.Count % (DecorKeys.Length - 1)] });
+            }
+            List<double> heights = Plan.Rows.Select(r => r.Height).ToList();
+            Plan.Rows.Clear();
+            int at = 0;
+            for (int i = 0; i < shape.Length; i++)
+            {
+                var row = new Row { Height = i < heights.Count ? heights[i] : 1.0 };
+                for (int k = 0; k < shape[i]; k++) row.Rooms.Add(all[at++]);
+                Plan.Rows.Add(row);
+            }
+            return n - before;
+        }
+
+        void ChangeLayout()
+        {
+            var all = new List<Room>();
+            foreach (Row r in Plan.Rows) all.AddRange(r.Rooms);
+            var d = new LayoutDialog(this, all, Plan.Rows.Select(r => r.Rooms.Count).ToArray());
+            if (d.ShowDialog() != true || d.Result == null) return;
+            int before = all.Count, diff = ApplyLayout(d.Result);
+            string shape = string.Join(" + ", d.Result);
+            SetStatus(diff > 0 ? "빈 방 " + diff + "개를 더해 " + shape + " 모양으로 바꿨어요  ·  방 이름은 우클릭으로 바꿀 수 있어요"
+                : diff < 0 ? "방을 " + (before + diff) + "개(" + shape + ")로 줄였어요  ·  없어진 방의 바로가기는 마지막 방으로 옮겼어요"
+                : "방 배치를 " + shape + " 모양으로 바꿨어요");
+            Commit();
+        }
+
+        // ---------------------------------------------------------- room operations
+        void AddRoomAtEnd()
+        {
+            if (!CanAddRooms(1)) return;
+            Row row = Plan.Rows.Count > 0 ? Plan.Rows[Plan.Rows.Count - 1] : null;
+            if (row == null || row.Rooms.Count >= 4) { row = new Row(); Plan.Rows.Add(row); }
+            AddRoom(row, row.Rooms.Count);
+        }
+
+        void AddRoom(Row row, int index)
+        {
+            string[] res = CanAddRooms(1) ? FormDialog.Ask(this, "방 추가", new[] { "방 이름" }, new[] { "새 방" }, -1) : null;
+            if (res == null || res[0].Length == 0)
+            {
+                if (row.Rooms.Count == 0) Plan.Rows.Remove(row);
+                return;
+            }
+            var used = new HashSet<string>();
+            int count = 0;
+            foreach (Row r in Plan.Rows) foreach (Room x in r.Rooms) { used.Add(x.Color); count++; }
+            Tone tone = Tone.All.FirstOrDefault(t => !used.Contains(t.Key)) ?? Tone.All[count % Tone.All.Length];
+            var room = new Room { Name = res[0], Color = tone.Key, Decor = DecorKeys[count % (DecorKeys.Length - 1)] };
+            row.Rooms.Insert(Math.Min(index, row.Rooms.Count), room);
+            Commit();
+        }
+
+        void MoveRoomToRow(Row from, Room room, int toIndex)
+        {
+            Row to = Plan.Rows[toIndex];
+            from.Rooms.Remove(room);
+            to.Rooms.Add(room);
+            if (from.Rooms.Count == 0) Plan.Rows.Remove(from);
+            Commit();
+        }
+
+        void DeleteRoom(Row row, Room room)
+        {
+            if (!CanRemoveRoom()) return;
+            if (room.Items.Count > 0)
+            {
+                var r = MessageBox.Show(this, "'" + room.Name + "' 방과 안에 있는 바로가기 " + room.Items.Count + "개를 없앨까요?\n(실제 폴더는 지워지지 않아요)", "방 없애기", MessageBoxButton.OKCancel, MessageBoxImage.Question);
+                if (r != MessageBoxResult.OK) return;
+            }
+            row.Rooms.Remove(room);
+            if (row.Rooms.Count == 0) Plan.Rows.Remove(row);
+            if (Plan.Rows.Count == 0) { var nr = new Row(); nr.Rooms.Add(new Room()); Plan.Rows.Add(nr); }
+            Commit();
+        }
+
+        void ImportQuickAccess()
+        {
+            if (!CanAddRooms(1)) return;
+            var room = new Room { Name = "즐겨찾기", Color = "sand", Decor = "shelf" };
+            try
+            {
+                Type t = Type.GetTypeFromProgID("Shell.Application");
+                dynamic shell = Activator.CreateInstance(t);
+                dynamic ns = shell.NameSpace("shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}");
+                foreach (dynamic it in ns.Items())
+                {
+                    bool folder = it.IsFolder;
+                    string path = it.Path, name = it.Name;
+                    if (!folder || string.IsNullOrEmpty(path) || !PathInfo.LooksLikePath(path)) continue;
+                    room.Items.Add(new Item { Name = name, Path = path });
+                }
+            }
+            catch (Exception ex) { SetStatus("즐겨찾기를 읽지 못했어요: " + ex.Message); return; }
+            if (room.Items.Count == 0) { SetStatus("가져올 즐겨찾기 폴더가 없어요"); return; }
+            var row = new Row();
+            row.Rooms.Add(room);
+            Plan.Rows.Add(row);
+            SetStatus("즐겨찾기 " + room.Items.Count + "개를 새 방으로 가져왔어요 — 끌어서 다른 방으로 옮기세요");
+            Commit();
+        }
+
+        // ---------------------------------------------------------- split / merge rooms
+        // Replaces room with one room per name; assign[i] says which of them gets item i.
+        List<Room> SplitRoom(Row row, Room room, IList<string> names, int[] assign)
+        {
+            int at = row.Rooms.IndexOf(room), count = 0;
+            var used = new HashSet<string>();
+            foreach (Row r in Plan.Rows) foreach (Room x in r.Rooms) { used.Add(x.Color); count++; }
+            var parts = new List<Room>();
+            double w = Store.Clamp(room.Width / names.Count, 0.4, 4);
+            int decor = Array.IndexOf(DecorKeys, room.Decor);
+            for (int i = 0; i < names.Count; i++)
+            {
+                var part = new Room { Name = names[i], Width = w, Color = room.Color, Decor = room.Decor };
+                if (i > 0)
+                {
+                    Tone tone = Tone.All.FirstOrDefault(t => !used.Contains(t.Key)) ?? Tone.All[(count + i) % Tone.All.Length];
+                    used.Add(tone.Key);
+                    part.Color = tone.Key;
+                    part.Decor = DecorKeys[(decor + i + DecorKeys.Length) % (DecorKeys.Length - 1)];
+                }
+                parts.Add(part);
+            }
+            for (int i = 0; i < room.Items.Count; i++)
+            {
+                int to = assign != null && i < assign.Length ? assign[i] : 0;
+                parts[to < 0 || to >= parts.Count ? 0 : to].Items.Add(room.Items[i]);
+            }
+            row.Rooms.RemoveAt(at);
+            row.Rooms.InsertRange(at, parts);
+            return parts;
+        }
+
+        void SplitRoomDialog(Row row, Room room)
+        {
+            var d = new SplitDialog(this, room);
+            if (d.ShowDialog() != true || d.Names.Count < 2) return;
+            if (!CanAddRooms(d.Names.Count - 1)) return;
+            SplitRoom(row, room, d.Names, d.Assign);
+            SetStatus("'" + room.Name + "' 방을 " + d.Names.Count + "칸으로 나눴어요  ·  폴더는 끌어서 다른 칸으로 옮길 수 있어요");
+            Commit();
+        }
+
+        // other disappears; its folders move into keep
+        static void MergeInto(Row row, Room keep, Room other)
+        {
+            foreach (Item it in other.Items)
+                if (!keep.Items.Any(x => string.Equals(x.Path, it.Path, StringComparison.OrdinalIgnoreCase))) keep.Items.Add(it);
+            keep.Width = Store.Clamp(keep.Width + other.Width, 0.4, 4);
+            row.Rooms.Remove(other);
+        }
+
+        void MergeRooms(Row row, Room keep, Room other)
+        {
+            if (!CanRemoveRoom()) return;
+            MergeInto(row, keep, other);
+            SetStatus("'" + other.Name + "' 방을 '" + keep.Name + "' 방에 합쳤어요");
+            Commit();
+        }
+
+        // ---------------------------------------------------------- opacity / title
+        void ApplyOpacity()
+        {
+            if (hwnd == IntPtr.Zero) return;
+            try { SetWindowAlpha(Plan.Opacity); } catch { }
+        }
+
+        // WPF takes the layered style off any window it did not make layered itself (see WndProc), so say when it is wanted.
+        void SetWindowAlpha(double v)
+        {
+            if (v < 0.995) layeredOk = true;
+            Native.SetOpacity(hwnd, v);
+        }
+
+        void SetOpacity(double v)
+        {
+            Plan.Opacity = Store.Clamp(v, 0.3, 1);
+            ApplyOpacity();
+            Save();
+        }
+
+        void RenamePlan()
+        {
+            string[] res = FormDialog.Ask(this, "평면도 이름 바꾸기", new[] { "평면도 이름" }, new[] { Plan.Title }, -1);
+            if (res == null || res[0].Length == 0) return;
+            Plan.Title = res[0];
+            Title = Plan.Title;
+            titleText.Text = Plan.Title;
+            if (footerTitle != null) footerTitle.Text = Plan.Title;
+            Save();
+        }
+
+        // ---------------------------------------------------------- updates
+        FrameworkElement BuildUpdateBar()
+        {
+            var st = (Style)FindResource("DlgBtn");
+            updateText = new TextBlock { FontSize = 11.5, Foreground = Ui.B(Ui.Ink), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 460 };
+            updateYes = new Button { Content = "업데이트", Style = st, Height = 22, MinWidth = 0, FontSize = 11.5, Background = Ui.B(Ui.Ink), Foreground = Brushes.White, Margin = new Thickness(10, 0, 0, 0) };
+            updateNo = new Button { Content = "나중에", Style = st, Height = 22, MinWidth = 0, FontSize = 11.5, Margin = new Thickness(5, 0, 0, 0) };
+            updateYes.Click += delegate { DoUpdate(); };
+            updateNo.Click += delegate
+            {
+                if (pending != null) skippedTag = pending.Tag;
+                pending = null;
+                updateBar.Visibility = Visibility.Collapsed;
+            };
+            var sp = new StackPanel { Orientation = Orientation.Horizontal };
+            sp.Children.Add(new TextBlock { Text = "\uE896", FontFamily = Ui.Icons, FontSize = 12, Foreground = Ui.B(Ui.C(0xE0704A)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 7, 0) });
+            sp.Children.Add(updateText);
+            sp.Children.Add(updateYes);
+            sp.Children.Add(updateNo);
+            updateBar = new Border
+            {
+                Child = sp, Background = Brushes.White, BorderBrush = Ui.B(Ui.C(0xE0704A)), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14),
+                Padding = new Thickness(12, 2, 4, 2), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 3, 0, 0), Visibility = Visibility.Collapsed
+            };
+            return updateBar;
+        }
+
+        // once the window is up (normal runs only)
+        void StartUp()
+        {
+            if (App.Updated) SetStatus("새 버전(" + Updater.Text(Updater.Current) + ")으로 업데이트했어요");
+            if (Plan.Pinned && !App.Quiet) Dispatcher.BeginInvoke(new Action(BringToFront), DispatcherPriority.ApplicationIdle);
+        }
+
+        // ---------------------------------------------------------- staying on in the background
+        // Called once for a normal run, whether or not the window is shown yet: tray icon, autostart, update checks.
+        public void StartBackground()
+        {
+            Updater.CleanOld();
+            if (Plan.AutoStart && !AutoStart) SetAutoStart(true);
+            BuildTray();
+            var first = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+            first.Tick += delegate
+            {
+                first.Stop();
+                if (Plan.AutoUpdate && !Updater.IsDev) CheckUpdate(false);
+            };
+            first.Start();
+            updateTimer = new DispatcherTimer { Interval = TimeSpan.FromHours(3) };
+            updateTimer.Tick += delegate { if (Plan.AutoUpdate && !Updater.IsDev && pending == null) CheckUpdate(false); };
+            updateTimer.Start();
+        }
+
+        public bool HasTray { get { return tray != null; } }
+
+        void BuildTray()
+        {
+            try
+            {
+                tray = new System.Windows.Forms.NotifyIcon();
+                using (var ms = new MemoryStream())
+                {
+                    Logo.WriteIco(ms);
+                    ms.Position = 0;
+                    tray.Icon = new System.Drawing.Icon(ms, System.Windows.Forms.SystemInformation.SmallIconSize);
+                }
+                tray.Text = Plan.Title.Length > 60 ? Plan.Title.Substring(0, 60) : Plan.Title;
+                var menu = new System.Windows.Forms.ContextMenuStrip();
+                menu.Items.Add("열기", null, delegate { BringToFront(); });
+                menu.Items.Add("새 버전 확인", null, delegate { BringToFront(); CheckUpdate(true); });
+                menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+                menu.Items.Add("끝내기", null, delegate { Quit(); });
+                tray.ContextMenuStrip = menu;
+                tray.MouseClick += delegate(object s, System.Windows.Forms.MouseEventArgs e) { if (e.Button == System.Windows.Forms.MouseButtons.Left) BringToFront(); };
+                tray.BalloonTipClicked += delegate { BringToFront(); };
+                tray.Visible = true;
+            }
+            catch
+            {
+                if (tray != null) { try { tray.Dispose(); } catch { } }
+                tray = null;
+            }
+        }
+
+        void HideToTray()
+        {
+            Hide();
+            if (tray == null || trayHintShown) return;
+            trayHintShown = true;
+            try { tray.ShowBalloonTip(4000, Plan.Title, "창은 닫았지만 계속 켜져 있어요. 이 아이콘을 누르면 다시 열려요.", System.Windows.Forms.ToolTipIcon.None); } catch { }
+        }
+
+        // really quit (closing the window normally only hides it)
+        public void Quit()
+        {
+            Quitting = true;
+            Close();
+        }
+
+        // ---------------------------------------------------------- coworkers
+        // when everybody eats together, and where
+        void EditLunch()
+        {
+            int a, b;
+            bool has = LunchSpot.ParseSpan(Plan.Lunch, out a, out b);
+            string[] res = FormDialog.Ask(this, "같이 점심 먹는 시간", new[] { "시작  (예: 11:30 · 비우면 모이지 않음)", "끝  (예: 12:00)", "모이는 방 이름  (비우면 알아서 고름)" },
+                new[] { has ? LunchSpot.TimeText(a) : "", has ? LunchSpot.TimeText(b) : "", Plan.LunchRoom }, -1);
+            if (res == null) return;
+            string room = res[2], msg;
+            if (res[0].Length == 0)
+            {
+                Plan.Lunch = "";
+                msg = "이제 점심시간에 모이지 않아요";
+            }
+            else
+            {
+                if (!LunchSpot.ParseTime(res[0], out a) || !LunchSpot.ParseTime(res[1], out b) || a == b)
+                {
+                    SetStatus("시간은 11:30 처럼 적어 주세요");
+                    return;
+                }
+                Plan.Lunch = LunchSpot.TimeText(a) + "-" + LunchSpot.TimeText(b);
+                msg = LunchSpot.TimeText(a) + "~" + LunchSpot.TimeText(b) + " 에 다 같이 모여서 점심을 먹어요";
+            }
+            if (room.Length > 0 && !Plan.Rows.Any(r => r.Rooms.Any(x => string.Equals(x.Name.Trim(), room, StringComparison.OrdinalIgnoreCase))))
+            {
+                msg += "  ·  '" + room + "' 방이 없어서 방은 알아서 골라요";
+                room = "";
+            }
+            Plan.LunchRoom = room;
+            people.SetLunch(Plan.Lunch, Plan.LunchRoom);
+            Save();
+            SetStatus(msg);
+        }
+
+        void EditPerson(Person who)
+        {
+            bool isNew = who == null;
+            Person p = who ?? new Person();
+            var rooms = new List<string>();
+            foreach (Row r in Plan.Rows) foreach (Room x in r.Rooms) if (!rooms.Contains(x.Name)) rooms.Add(x.Name);
+            var d = new PersonDialog(this, p, rooms, isNew);
+            if (d.ShowDialog() != true) return;
+            if (isNew) Plan.People.Add(p);
+            ApplyPeople();
+            Save();
+        }
+
+        void CheckUpdate(bool manual)
+        {
+            if (checking || updating) return;
+            checking = true;
+            if (manual) SetStatus("새 버전이 있는지 확인하는 중…");
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                Updater.Info info = null;
+                string error = null;
+                try { info = Updater.Check(); }
+                catch (Exception ex) { error = ex.Message; }
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    checking = false;
+                    if (error != null || info == null)
+                    {
+                        if (manual) SetStatus("새 버전을 확인하지 못했어요" + (error != null ? ": " + error : ""));
+                        return;
+                    }
+                    if (info.Version <= Updater.Current)
+                    {
+                        if (manual) SetStatus("지금 쓰는 " + Updater.Text(Updater.Current) + " 버전이 최신이에요");
+                        return;
+                    }
+                    if (!manual && info.Tag == skippedTag) return;
+                    ShowUpdate(info);
+                }));
+            });
+        }
+
+        void ShowUpdate(Updater.Info info)
+        {
+            pending = info;
+            updateText.Text = "새 버전(" + Updater.Text(info.Version) + ")이 올라왔어요" + (info.Notes.Length > 0 ? "  ·  " + info.Notes : "");
+            updateYes.IsEnabled = updateNo.IsEnabled = true;
+            updateBar.Visibility = Visibility.Visible;
+            if (tray != null && !IsActive)
+                try { tray.ShowBalloonTip(6000, Plan.Title, "새 버전(" + Updater.Text(info.Version) + ")이 올라왔어요. 눌러서 열면 바로 업데이트할 수 있어요.", System.Windows.Forms.ToolTipIcon.None); } catch { }
+        }
+
+        void DoUpdate()
+        {
+            if (pending == null || updating) return;
+            Updater.Info info = pending;
+            updating = true;
+            updateYes.IsEnabled = updateNo.IsEnabled = false;
+            updateText.Text = "새 버전을 내려받는 중…";
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string error = null;
+                try { Updater.Apply(info); }
+                catch (Exception ex) { error = ex.Message; }
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    updating = false;
+                    if (error != null)
+                    {
+                        updateYes.IsEnabled = updateNo.IsEnabled = true;
+                        updateText.Text = "업데이트하지 못했어요: " + error;
+                        return;
+                    }
+                    Restart();
+                }));
+            });
+        }
+
+        // start the freshly swapped-in exe; it waits for this process to end before it takes over
+        void Restart()
+        {
+            try
+            {
+                string exe = System.Reflection.Assembly.GetExecutingAssembly().Location;
+                string args = "--updated --wait " + Process.GetCurrentProcess().Id;
+                if (App.PlanArg != null) args += " --plan \"" + App.PlanArg + "\"";
+                Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false, WorkingDirectory = IOPath.GetDirectoryName(exe) });
+            }
+            catch (Exception ex)
+            {
+                updateBar.Visibility = Visibility.Collapsed;
+                SetStatus("새 버전을 받아 뒀어요. 다시 실행하면 적용돼요 (" + ex.Message + ")");
+                return;
+            }
+            Quit();
+        }
+
+        // ---------------------------------------------------------- desktop pin / autostart
+        void TogglePin()
+        {
+            Plan.Pinned = !Plan.Pinned;
+            ApplyPin();
+            Save();
+            SetStatus(Plan.Pinned ? "바탕화면에 붙였어요 — 다른 창 뒤에 깔려 있어요 (바로가기를 다시 실행하면 앞으로 나와요)" : "일반 창으로 돌아왔어요");
+        }
+
+        void ApplyPin()
+        {
+            if (hwnd == IntPtr.Zero) return;
+            if (Plan.Pinned)
+            {
+                ShowInTaskbar = false;
+                IntPtr desk = Native.FindWindow("Progman", null);
+                if (desk != IntPtr.Zero) Native.SetOwner(hwnd, desk);
+                Native.SendToBottom(hwnd);
+            }
+            else
+            {
+                Native.SetOwner(hwnd, IntPtr.Zero);
+                ShowInTaskbar = true;
+            }
+            pinBtn.Content = Plan.Pinned ? "\uE840" : "\uE718";
+            pinBtn.Foreground = Ui.B(Plan.Pinned ? Ui.C(0xE0704A) : Ui.C(0x6F6860));
+            pinBtn.ToolTip = Plan.Pinned ? "바탕화면에서 떼기" : "바탕화면에 붙이기";
+        }
+
+        IntPtr WndProc(IntPtr h, int msg, IntPtr wp, IntPtr lp, ref bool handled)
+        {
+            if (msg == Native.WM_WINDOWPOSCHANGING && Plan.Pinned && !peeking && snapshotPath == null)
+            {
+                var pos = (Native.WINDOWPOS)Marshal.PtrToStructure(lp, typeof(Native.WINDOWPOS));
+                pos.hwndInsertAfter = Native.HWND_BOTTOM;
+                pos.flags &= ~Native.SWP_NOZORDER;
+                Marshal.StructureToPtr(pos, lp, false);
+            }
+            // WM_STYLECHANGING for the extended style: stop here, or WPF's own handler strips WS_EX_LAYERED again
+            if (msg == 0x007C && layeredOk && (int)wp.ToInt64() == -20) handled = true;
+            // WM_STYLECHANGED: something else (WPF, when it rewrites its window styles) dropped the layered bit; put it back
+            if (msg == 0x007D && layeredOk && (int)wp.ToInt64() == -20 && Plan.Opacity < 0.995 && snapshotPath == null && !Native.IsLayered(h))
+                Dispatcher.BeginInvoke(new Action(ApplyOpacity));
+            return IntPtr.Zero;
+        }
+
+        public void BringToFront()
+        {
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            peeking = true;
+            Show();
+            Activate();
+            Topmost = true;
+            Topmost = false;
+        }
+
+        protected override void OnDeactivated(EventArgs e)
+        {
+            base.OnDeactivated(e);
+            if (!peeking) return;
+            peeking = false;
+            if (Plan.Pinned && hwnd != IntPtr.Zero) Native.SendToBottom(hwnd);
+        }
+
+        static bool AutoStart
+        {
+            get
+            {
+                try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue("HaemaPlan") != null; }
+                catch { return false; }
+            }
+        }
+
+        static void SetAutoStart(bool on)
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey, true))
+                {
+                    if (k == null) return;
+                    if (on) k.SetValue("HaemaPlan", "\"" + System.Reflection.Assembly.GetExecutingAssembly().Location + "\" --quiet");
+                    else k.DeleteValue("HaemaPlan", false);
+                }
+            }
+            catch { }
+        }
+    }
+
+    // ------------------------------------------------------------------ entry point
+    class App : Application
+    {
+        const string ResXaml = @"
+<ResourceDictionary xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'>
+  <Style TargetType='ScrollBar'>
+    <Setter Property='Width' Value='8'/>
+    <Setter Property='MinWidth' Value='8'/>
+    <Setter Property='Background' Value='Transparent'/>
+    <Setter Property='Template'>
+      <Setter.Value>
+        <ControlTemplate TargetType='ScrollBar'>
+          <Grid Background='Transparent'>
+            <Track x:Name='PART_Track' IsDirectionReversed='True'>
+              <Track.Thumb>
+                <Thumb>
+                  <Thumb.Template>
+                    <ControlTemplate TargetType='Thumb'>
+                      <Border CornerRadius='3' Background='#40000000' Margin='2,1,0,1'/>
+                    </ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+            </Track>
+          </Grid>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key='IconBtn' TargetType='Button'>
+    <Setter Property='Width' Value='30'/>
+    <Setter Property='Height' Value='30'/>
+    <Setter Property='FontFamily' Value='Segoe Fluent Icons, Segoe MDL2 Assets'/>
+    <Setter Property='FontSize' Value='12'/>
+    <Setter Property='Foreground' Value='#6F6860'/>
+    <Setter Property='Background' Value='Transparent'/>
+    <Setter Property='Cursor' Value='Hand'/>
+    <Setter Property='Focusable' Value='False'/>
+    <Setter Property='Template'>
+      <Setter.Value>
+        <ControlTemplate TargetType='Button'>
+          <Border x:Name='b' CornerRadius='8' Background='{TemplateBinding Background}'>
+            <ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center'/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='b' Property='Background' Value='#16000000'/></Trigger>
+            <Trigger Property='IsPressed' Value='True'><Setter TargetName='b' Property='Background' Value='#28000000'/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key='DlgBtn' TargetType='Button'>
+    <Setter Property='MinWidth' Value='78'/>
+    <Setter Property='Height' Value='30'/>
+    <Setter Property='Foreground' Value='#3A3531'/>
+    <Setter Property='Background' Value='#FFFFFF'/>
+    <Setter Property='Cursor' Value='Hand'/>
+    <Setter Property='Template'>
+      <Setter.Value>
+        <ControlTemplate TargetType='Button'>
+          <Border x:Name='b' CornerRadius='8' Background='{TemplateBinding Background}' BorderBrush='#D8CFC2' BorderThickness='1' Padding='12,0'>
+            <ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center'/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='b' Property='BorderBrush' Value='#8E857B'/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style TargetType='ToolTip'>
+    <Setter Property='Template'>
+      <Setter.Value>
+        <ControlTemplate TargetType='ToolTip'>
+          <Border Background='#F23A3531' CornerRadius='7' Padding='9,6'>
+            <ContentPresenter TextElement.Foreground='#FFFFFF' TextElement.FontSize='11.5'/>
+          </Border>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+</ResourceDictionary>";
+
+        public static bool SelfTest, LunchShot;
+        public static string ProbePath, PlanArg;
+        public static bool Quiet, Updated, UpdateNow;
+        public static int ProbeDelay = 900;
+
+        [STAThread]
+        static void Main(string[] args)
+        {
+            string dir = AppDomain.CurrentDomain.BaseDirectory;
+            Store.FilePath = IOPath.Combine(dir, "plan.json");
+            string snap = null, icon = null;
+            int waitPid = 0;
+            bool quit = false;
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] == "--snapshot" && i + 1 < args.Length) snap = args[++i];
+                else if (args[i] == "--icon" && i + 1 < args.Length) icon = args[++i];
+                else if (args[i] == "--selftest") SelfTest = true;
+                else if (args[i] == "--lunch") LunchShot = true;
+                else if (args[i] == "--probe" && i + 1 < args.Length) ProbePath = args[++i];
+                else if (args[i] == "--plan" && i + 1 < args.Length) { PlanArg = IOPath.GetFullPath(args[++i]); Store.FilePath = PlanArg; }
+                else if (args[i] == "--quiet") Quiet = true;
+                else if (args[i] == "--quit") quit = true;
+                else if (args[i] == "--updated") Updated = true;
+                else if (args[i] == "--update-now") UpdateNow = true;
+                else if (args[i] == "--probe-delay" && i + 1 < args.Length) int.TryParse(args[++i], out ProbeDelay);
+                else if (args[i] == "--wait" && i + 1 < args.Length) int.TryParse(args[++i], out waitPid);
+            }
+            if (icon != null) { Logo.WriteIco(icon); return; }
+            if (waitPid > 0) { try { Process.GetProcessById(waitPid).WaitForExit(10000); } catch { } }   // the old version is on its way out
+
+            Mutex mutex = null;
+            EventWaitHandle showEvt = null, quitEvt = null;
+            if (snap == null)
+            {
+                // one launcher per settings file: starting it again only brings the running one forward
+                string id = "HaemaPlan.Launcher";
+                if (PlanArg != null)
+                {
+                    uint h = 2166136261;
+                    foreach (char c in PlanArg.ToLowerInvariant()) h = unchecked((h ^ c) * 16777619);
+                    id += "." + h.ToString("x8");
+                }
+                bool created;
+                mutex = new Mutex(true, id + ".Mutex", out created);
+                showEvt = new EventWaitHandle(false, EventResetMode.AutoReset, id + ".Show");
+                quitEvt = new EventWaitHandle(false, EventResetMode.AutoReset, id + ".Quit");
+                if (!created)
+                {
+                    if (quit) quitEvt.Set(); else showEvt.Set();
+                    return;
+                }
+                if (quit) return;       // nothing was running
+            }
+
+            var app = new App();
+            app.ShutdownMode = ShutdownMode.OnMainWindowClose;
+            app.Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Parse(ResXaml));
+            app.DispatcherUnhandledException += delegate(object s, DispatcherUnhandledExceptionEventArgs e)
+            {
+                try { File.AppendAllText(IOPath.Combine(dir, "error.log"), DateTime.Now + "\r\n" + e.Exception + "\r\n\r\n", Encoding.UTF8); } catch { }
+                e.Handled = snap == null;
+                // an error before the window is even up would leave an invisible process behind
+                Window mw = Application.Current != null ? Application.Current.MainWindow : null;
+                if (mw == null || !mw.IsLoaded) Environment.Exit(1);
+            };
+            var win = new MainWindow(snap);
+            bool normal = snap == null && ProbePath == null;
+            if (normal)
+            {
+                win.StartBackground();
+                app.SessionEnding += delegate { win.Quitting = true; };
+            }
+            if (showEvt != null)
+            {
+                var t = new Thread(delegate()
+                {
+                    var signals = new WaitHandle[] { showEvt, quitEvt };
+                    while (true)
+                    {
+                        if (WaitHandle.WaitAny(signals) == 1)
+                        {
+                            win.Dispatcher.BeginInvoke(new Action(win.Quit));
+                            return;
+                        }
+                        win.Dispatcher.BeginInvoke(new Action(win.BringToFront));
+                    }
+                });
+                t.IsBackground = true;
+                t.Start();
+            }
+            // started with Windows and not living on the desktop: wait in the notification area until asked for
+            if (normal && Quiet && !win.Plan.Pinned && win.HasTray) { app.MainWindow = win; app.Run(); }
+            else app.Run(win);
+            GC.KeepAlive(mutex);
+        }
+    }
+}

@@ -1,0 +1,60 @@
+# Every change to the program on main becomes a release: build, check, publish HaemaPlan.exe and version.txt.
+# The running launchers read version.txt of the latest release and offer the update.
+name: release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - HaemaPlan.cs
+      - build.cmd
+      - app.ico
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build
+        shell: cmd
+        run: call build.cmd 1.0.%GITHUB_RUN_NUMBER%
+
+      # runs the program without showing it and exercises menus, dialogs, saving and the characters
+      - name: Self-test
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $out = Join-Path $PWD 'out'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item docs/plan.example.json (Join-Path $out 'plan.json')
+          $p = Start-Process (Join-Path $PWD 'HaemaPlan.exe') -PassThru -ArgumentList @(
+            '--plan', "`"$out\plan.json`"", '--snapshot', "`"$out\main.png`"", '--selftest')
+          if (-not $p.WaitForExit(480000)) { $p.Kill(); throw 'the self-test did not finish' }
+          $log = Join-Path $out 'selftest.txt'
+          if (-not (Test-Path $log)) { throw 'the self-test wrote no result' }
+          Get-Content $log -Encoding UTF8
+          if (Select-String -Path $log -Pattern '^FAIL' -Quiet) { throw 'the self-test failed' }
+
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ver="1.0.${GITHUB_RUN_NUMBER}"
+          hash=$(sha256sum HaemaPlan.exe | cut -d' ' -f1)
+          note=$(git log -1 --pretty=%s)
+          printf '%s\n%s\n%s\n' "$ver" "$hash" "$note" > version.txt
+          git log -1 --pretty=%B > notes.md
+          gh release create "v$ver" HaemaPlan.exe version.txt --title "v$ver" --notes-file notes.md --latest
+          cat version.txt
