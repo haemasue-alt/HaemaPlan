@@ -3,6 +3,10 @@ plan.json
 plan.json.*
 *.broken
 
+# a team's own starting plan and the builds made with it: names and server addresses again
+plan.start.json
+/team/
+
 # built files
 *.exe
 *.old

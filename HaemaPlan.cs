@@ -62,7 +62,7 @@ namespace HaemaPlan
     {
         public string Title = "서버 평면도";
         public double Left = double.NaN, Top = double.NaN, Width = 1260, Height = 840;
-        public bool Pinned, Maximized, Cat = true, AutoUpdate = true;
+        public bool Pinned, Maximized, Hidden, Cat = true, AutoUpdate = true;     // Hidden: put away in the notification area
         public double Opacity = 1.0;
         public bool Background = true, AutoStart;
         public string Lunch = "", LunchRoom = "";       // "11:30-12:00": everybody eats together then; the room is chosen when empty
@@ -110,7 +110,11 @@ namespace HaemaPlan
         public static Plan Load()
         {
             if (!File.Exists(FilePath)) return null;
-            string text = File.ReadAllText(FilePath, Encoding.UTF8);
+            return Parse(File.ReadAllText(FilePath, Encoding.UTF8));
+        }
+
+        public static Plan Parse(string text)
+        {
             var ser = new JavaScriptSerializer();
             ser.MaxJsonLength = int.MaxValue;
             var root = ser.DeserializeObject(text) as IDictionary<string, object>;
@@ -158,6 +162,7 @@ namespace HaemaPlan
                 p.Height = Clamp(N(win, "height", p.Height), 480, 4000);
                 p.Pinned = B(win, "pinned", false);
                 p.Maximized = B(win, "maximized", false);
+                p.Hidden = B(win, "hidden", false);
                 p.Opacity = Clamp(N(win, "opacity", 1), 0.3, 1);
             }
             foreach (object ro in A(root, "rows"))
@@ -252,6 +257,7 @@ namespace HaemaPlan
               .Append(", \"width\": ").Append(Num(p.Width)).Append(", \"height\": ").Append(Num(p.Height))
               .Append(", \"pinned\": ").Append(p.Pinned ? "true" : "false")
               .Append(", \"maximized\": ").Append(p.Maximized ? "true" : "false")
+              .Append(", \"hidden\": ").Append(p.Hidden ? "true" : "false")
               .Append(", \"opacity\": ").Append(Num(p.Opacity)).Append(" },\n");
             sb.Append("  \"rows\": [\n");
             for (int r = 0; r < p.Rows.Count; r++)
@@ -284,10 +290,74 @@ namespace HaemaPlan
             else File.Move(tmp, FilePath);
         }
 
-        // what a first run looks like: a few empty rooms, and the user's own folders in "내 방"
+        public const string StarterName = "plan.start.json";
+
+        // What somebody who opens the launcher for the first time begins with: their team's own starting plan when
+        // there is one, otherwise the plan built in below.
         public static Plan Default()
         {
+            return Starter() ?? Generic();
+        }
+
+        // A team's starting plan: plan.start.json next to the exe, or the one build.cmd put inside the exe.
+        static Plan Starter()
+        {
+            try
+            {
+                string text = null;
+                string side = IOPath.Combine(AppDomain.CurrentDomain.BaseDirectory, StarterName);
+                if (File.Exists(side)) text = File.ReadAllText(side, Encoding.UTF8);
+                else
+                    using (Stream res = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream(StarterName))
+                        if (res != null)
+                            using (var reader = new StreamReader(res, Encoding.UTF8)) text = reader.ReadToEnd();
+                return text == null ? null : FromStarter(text);
+            }
+            catch { return null; }
+        }
+
+        // {desktop}, {documents} and {downloads} in a starting plan stand for the folders of whoever opens it
+        public static Plan FromStarter(string text)
+        {
+            Plan p = Parse(text);
+            if (p == null || p.Rows.Count == 0) return null;
+            p.Left = p.Top = double.NaN;        // where the window stood on somebody else's screen means nothing here
+            p.Hidden = false;
+            foreach (Row row in p.Rows)
+                foreach (Room room in row.Rooms)
+                    for (int i = room.Items.Count - 1; i >= 0; i--)
+                    {
+                        string own = Known(room.Items[i].Path);
+                        if (own == null) continue;
+                        if (own.Length == 0) room.Items.RemoveAt(i);
+                        else room.Items[i].Path = own;
+                    }
+            return p;
+        }
+
+        // "{desktop}" and the like: that folder on this PC, "" when there is none; null for an ordinary path
+        static string Known(string path)
+        {
+            string key = (path ?? "").Trim().ToLowerInvariant(), dir;
+            if (key == "{desktop}") dir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            else if (key == "{documents}") dir = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            else if (key == "{downloads}") dir = IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+            else return null;
+            try { return !string.IsNullOrEmpty(dir) && Directory.Exists(dir) ? dir : ""; }
+            catch { return ""; }
+        }
+
+        // the plan built in: a few empty rooms, the user's own folders in "내 방", and some company to show what the
+        // plan can do (made-up coworkers, a lunch hour, the checklist)
+        public static Plan Generic()
+        {
             var p = new Plan();
+            p.People.Add(new Person { Name = "김대리", Room = "팀 사무실", Glasses = true, Outfit = "vest", Break = "coffee" });
+            p.People.Add(new Person { Name = "이주임", Room = "공유 라운지", Hair = "long", Outfit = "padding", Color = "흰색", Item = "lunchbag", Habit = "wander", Break = "none" });
+            p.People.Add(new Person { Name = "박사원", Room = "자료실", Hair = "bob", Break = "cat,coffee", BreakFor = 3 });
+            p.People.Add(new Person { Name = "최과장", Room = "프로젝트실", Hair = "perm", Outfit = "vest", Color = "카키", Break = "walk" });
+            p.Lunch = "12:00-13:00";
+            p.TodoShown = true;
             var r0 = new Row { Height = 1.15 };
             r0.Rooms.Add(new Room { Name = "프로젝트실", Color = "peach", Decor = "table", Width = 1.5 });
             r0.Rooms.Add(new Room { Name = "팀 사무실", Color = "sky", Decor = "desk", Width = 1.2 });
@@ -601,6 +671,18 @@ namespace HaemaPlan
             return null;
         }
 
+        // the windows (room coordinates): x, y of the middle on the inside face of the wall, the way the light falls, the length
+        public List<double[]> Windows(double w, double h)
+        {
+            var list = new List<double[]>();
+            double lenH = Math.Round(Store.Clamp(w * 0.34, 40, 140)), lenV = Math.Round(Store.Clamp(h * 0.34, 34, 110));
+            if (ExtT && DoorSide != 1) list.Add(new[] { w / 2, TT, 0, 1, lenH });
+            if (ExtB && DoorSide != 2) list.Add(new[] { w / 2, h - TB, 0, -1, lenH });
+            if (ExtL) list.Add(new[] { TL, h / 2, 1, 0, lenV });
+            if (ExtR) list.Add(new[] { w - TR, h / 2, -1, 0, lenV });
+            return list;
+        }
+
         protected override void OnRender(DrawingContext dc)
         {
             double w = ActualWidth, h = ActualHeight;
@@ -835,13 +917,13 @@ namespace HaemaPlan
     }
 
     // ------------------------------------------------------------------ the cat
-    enum CatPose { Walk, Sit, Groom, Loaf, Sleep, Stretch }
+    enum CatPose { Walk, Sit, Groom, Loaf, Sleep, Stretch, Belly, Bask }
 
     // Top-down drawing of a white cat with ginger patches. Local space: nose points to +X, 1 unit is about 1px.
     static class CatArt
     {
         static readonly Color FurC = Ui.C(0xFFFCF6), EdgeC = Ui.C(0xC9B6A1), OrangeC = Ui.C(0xE9A254), StripeC = Ui.C(0xCB7C30);
-        static readonly Brush Fur = Ui.B(FurC), Orange = Ui.B(OrangeC), Pink = Ui.B(Ui.C(0xF2ABAB)), Eye = Ui.B(Ui.C(0x4A3A2E)), Shadow = Ui.B(Color.FromArgb(36, 70, 45, 20));
+        static readonly Brush Fur = Ui.B(FurC), Orange = Ui.B(OrangeC), Pink = Ui.B(Ui.C(0xF2ABAB)), Eye = Ui.B(Ui.C(0x4A3A2E)), Shadow = Ui.B(Color.FromArgb(36, 70, 45, 20)), Tummy = Ui.B(Color.FromArgb(72, 242, 171, 171));
         static readonly Pen Edge = Ui.P(EdgeC, 0.9), Mark = Ui.P(StripeC, 1.3), EarEdge = Ui.P(StripeC, 0.8), Whisker = Ui.P(Ui.C(0xB3A698), 0.6), Lid = Ui.P(Ui.C(0x4A3A2E), 1.0);
         static readonly Pen TailEdge = Round(EdgeC, 7.6), TailFur = Round(OrangeC, 6), TailStripe = Dashed(StripeC, 6), CollarPen = Round(Ui.C(0xD6A43C), 2.6);
 
@@ -864,7 +946,7 @@ namespace HaemaPlan
             double bx = -1, brx = 17, bry = 10.5;      // body ellipse
             double nx = 16, hang = headTurn;           // neck pivot, head angle
             Point? headAt = null;                      // explicit head centre (curled up)
-            bool eyesClosed = false, tailLast = false;
+            bool eyesClosed = false, tailLast = false, bellyUp = false;
             var paws = new List<Point>(4);
             Point t0, t1, t2, t3;
             double a = Math.Sin(tail);
@@ -893,6 +975,21 @@ namespace HaemaPlan
                     paws.Add(new Point(25, -5.5)); paws.Add(new Point(25, 5.5)); paws.Add(new Point(-16, -8)); paws.Add(new Point(-16, 8));
                     t0 = new Point(-21, 0); t1 = new Point(-31, 0); t2 = new Point(-41, -2); t3 = new Point(-51, -3);
                     break;
+                case CatPose.Belly:
+                    // on its back with its paws in the air, wriggling: "look at me"
+                    double wr = Math.Sin(breath * 2.6);
+                    bx = -1; brx = 16; bry = 11.2; nx = 12; hang = 0.45 * wr; bellyUp = true; eyesClosed = true;
+                    paws.Add(new Point(10 + 1.5 * wr, -5.5)); paws.Add(new Point(10 - 1.5 * wr, 5.5));
+                    paws.Add(new Point(-9 - 1.5 * wr, -6.5)); paws.Add(new Point(-9 + 1.5 * wr, 6.5));
+                    t0 = new Point(-15, 1); t1 = new Point(-24, 7 * wr); t2 = new Point(-31, -7 * wr); t3 = new Point(-38, 5 * wr);
+                    break;
+                case CatPose.Bask:
+                    // flat on its side in the sun, legs out to one side
+                    double kb = 1 + 0.03 * Math.Sin(breath * 0.7);
+                    bx = -2; brx = 19; bry = 9.8 * kb; nx = 16; hang = 0.5; eyesClosed = true;
+                    paws.Add(new Point(14, 12.5)); paws.Add(new Point(7.5, 14)); paws.Add(new Point(-8, 14)); paws.Add(new Point(-15.5, 12.5));
+                    t0 = new Point(-20, 0); t1 = new Point(-30, -3); t2 = new Point(-37, 5 + 2 * a); t3 = new Point(-31, 13 + 3 * a);
+                    break;
                 default:
                     double s1 = Math.Sin(gait), s2 = Math.Sin(gait + Math.PI);
                     paws.Add(new Point(13 + 5 * s1, -8)); paws.Add(new Point(13 + 5 * s2, 8));
@@ -916,7 +1013,7 @@ namespace HaemaPlan
             dc.PushTransform(new RotateTransform(deg));
             dc.PushTransform(new ScaleTransform(scale, scale));
             if (!tailLast) Tail(dc, t0, t1, t2, t3);
-            foreach (Point p in paws) dc.DrawEllipse(Fur, Edge, p, 3.7, 2.9);
+            if (!bellyUp) foreach (Point p in paws) dc.DrawEllipse(Fur, Edge, p, 3.7, 2.9);
 
             var body = new EllipseGeometry(new Point(bx, 0), brx, bry);
             dc.DrawGeometry(Fur, null, body);
@@ -929,8 +1026,20 @@ namespace HaemaPlan
             dc.DrawEllipse(Orange, null, new Point(bx + 9.5 * kx, -8 * ky), 5 * kx, 4.2 * ky);          // shoulder patch
             dc.DrawLine(Mark, new Point(bx - 11 * kx, -6 * ky), new Point(bx - 11 * kx, 4 * ky));
             dc.DrawLine(Mark, new Point(bx - 15 * kx, -4 * ky), new Point(bx - 15 * kx, 3 * ky));
+            if (bellyUp)
+            {
+                // the pale tummy: the markings only show at the sides
+                dc.DrawEllipse(Fur, null, new Point(bx + 1.5, 0), brx * 0.74, bry * 0.66);
+                dc.DrawEllipse(Tummy, null, new Point(bx + 2.5, 0), brx * 0.34, bry * 0.34);
+            }
             dc.Pop();
             dc.DrawGeometry(null, Edge, body);
+            if (bellyUp)
+                foreach (Point p in paws)
+                {
+                    dc.DrawEllipse(Fur, Edge, p, 3.9, 3.1);
+                    dc.DrawEllipse(Pink, null, new Point(p.X + 0.6, p.Y), 1.5, 1.2);
+                }
 
             dc.PushTransform(new TranslateTransform(head.X, head.Y));
             dc.PushTransform(new RotateTransform(hang * 180 / Math.PI));
@@ -1007,7 +1116,7 @@ namespace HaemaPlan
         // every pose side by side, for checking the drawing
         public static void SaveSheet(string path)
         {
-            CatPose[] poses = { CatPose.Walk, CatPose.Walk, CatPose.Sit, CatPose.Groom, CatPose.Loaf, CatPose.Sleep, CatPose.Stretch };
+            CatPose[] poses = { CatPose.Walk, CatPose.Walk, CatPose.Sit, CatPose.Groom, CatPose.Loaf, CatPose.Sleep, CatPose.Stretch, CatPose.Belly, CatPose.Bask };
             int w = 210 * poses.Length, h = 190;
             var dv = new DrawingVisual();
             using (var dc = dv.RenderOpen())
@@ -1041,6 +1150,13 @@ namespace HaemaPlan
         public List<string> Names = new List<string>();
         public List<Point> Seats = new List<Point>();
         public List<double> Floor = new List<double>();         // per room: the folders reach down to here, below it the floor is free
+        // windows the cat may lie under: the spot on the floor, the window (middle of it, on the inside face of the wall),
+        // the way the light falls (from the window into the room), how wide it is, which room, and how good a spot it is
+        public List<Point> Suns = new List<Point>(), SunWin = new List<Point>();
+        public List<Vector> SunDir = new List<Vector>();
+        public List<double> SunLen = new List<double>(), SunWeight = new List<double>();
+        public List<int> SunRoom = new List<int>();
+        public const double SunSlant = 0.22, SunDepth = 54;
 
         // a spot just outside the entrance (the left end of the first hall): where people take their breaks
         public Point Outside
@@ -1096,6 +1212,8 @@ namespace HaemaPlan
             if (o == null || o.Plan != Plan || o.Rooms.Count != Rooms.Count || o.LaneY.Count != LaneY.Count || o.Naps.Count != Naps.Count) return false;
             for (int i = 0; i < Rooms.Count; i++) if (o.Rooms[i] != Rooms[i] || o.DoorIn[i] != DoorIn[i] || o.Lane[i] != Lane[i]) return false;
             for (int i = 0; i < Naps.Count; i++) if (o.Naps[i] != Naps[i]) return false;
+            if (o.Suns.Count != Suns.Count) return false;
+            for (int i = 0; i < Suns.Count; i++) if (o.Suns[i] != Suns[i] || o.SunWeight[i] != SunWeight[i]) return false;
             if (o.Names.Count != Names.Count) return false;
             for (int i = 0; i < Names.Count; i++) if (o.Names[i] != Names[i]) return false;
             return true;
@@ -1119,25 +1237,32 @@ namespace HaemaPlan
     }
 
     // The cat itself: a small state machine (walk / sit / groom / loaf / sleep / stretch) drawn above the plan.
+    // It also has two errands: a fuss beside somebody's chair with a rest at their feet, and a lie in the sun under a window.
     class CatLayer : FrameworkElement
     {
-        enum Mode { Walk, Sit, Groom, Loaf, Sleep, Stretch }
+        enum Mode { Walk, Sit, Groom, Loaf, Sleep, Stretch, Belly, Bask }
+        enum Errand { None, Friend, Sun }
 
         public const double Scale = 1.1;
         public CatMap Map;
+        public PeopleLayer People;          // so that the cat can find somebody to sit with
+        public bool SunAlways;              // for the self-test: the sun is in the windows at any hour
         public Point Pos;
         public double Travelled;
         readonly Random rnd;
         readonly List<Point> path = new List<Point>();
         Mode mode = Mode.Sit;
-        double heading, t, dur = 1.5, speed = 40, gait, tail, tailRate = 1.8, headTurn, headWant, breath, legT;
-        double pounceCool = 10, mouseHot, sayT, holdT, petT;
+        double heading, t, dur = 1.5, speed = 24, gait, tail, tailRate = 1.8, headTurn, headWant, breath, legT;
+        double pounceCool = 10, mouseHot, sayT, holdT, petT, loveT, sunShow, legMax = 20;
         string sayText = "야옹~";
-        int room, destRoom, zoomLeft;
+        int room, destRoom, zoomLeft, friend = -1, sunAt = -1, rubLeft;
         bool napNext, sleepAfterLoaf;
+        Errand errand = Errand.None, wish = Errand.None;
+        Point rubA, rubB;
         Point lastMouse;
         bool watchNow;
         public bool Active;
+        static readonly string[] Cute = { "귀여워~", "왔어?", "아이 예뻐~" };
 
         public CatLayer(int seed)
         {
@@ -1153,7 +1278,8 @@ namespace HaemaPlan
         {
             if (!Active || !IsVisible) return false;
             Step(dt, mouse);
-            bool busy = mode == Mode.Walk || mode == Mode.Stretch || mode == Mode.Groom || sayT > 0 || watchNow || petT > 0;
+            bool busy = mode == Mode.Walk || mode == Mode.Stretch || mode == Mode.Groom || mode == Mode.Belly || sayT > 0 || watchNow || petT > 0 || loveT > 0
+                || (sunShow > 0.01 && sunShow < 0.99);
             if (busy || slowFrame) InvalidateVisual();
             return busy;
         }
@@ -1173,6 +1299,8 @@ namespace HaemaPlan
             CatMap old = Map;
             if (m != null && m.Same(old)) return;
             Map = m;
+            sunAt = -1;
+            sunShow = 0;
             if (m == null || !m.Valid) return;
             if (old == null || !old.Valid)
             {
@@ -1193,6 +1321,9 @@ namespace HaemaPlan
             path.Clear();
             napNext = false;
             zoomLeft = 0;
+            errand = Errand.None;
+            wish = Errand.None;
+            rubLeft = 0;
             int best = 0;
             double bestD = double.MaxValue;
             for (int i = 0; i < Map.Rooms.Count; i++)
@@ -1217,7 +1348,7 @@ namespace HaemaPlan
                 Pos = ClampTo(Map.Rooms[best], Pos);
             }
             destRoom = room;
-            if (mode == Mode.Walk || mode == Mode.Stretch) Begin(Mode.Sit, 1.0);
+            if (mode == Mode.Walk || mode == Mode.Stretch || mode == Mode.Bask || mode == Mode.Belly) Begin(Mode.Sit, 1.0);
         }
 
         // ---- visitors
@@ -1239,6 +1370,8 @@ namespace HaemaPlan
                 path.Clear();
                 napNext = false;
                 zoomLeft = 0;
+                errand = Errand.None;
+                rubLeft = 0;
                 room = at;
                 destRoom = at;
                 Begin(Mode.Sit, 4);
@@ -1261,7 +1394,7 @@ namespace HaemaPlan
             t = 0;
             dur = seconds;
             headWant = 0;
-            tailRate = m == Mode.Sit ? 1.8 : m == Mode.Groom ? 1.2 : m == Mode.Loaf ? 0.9 : m == Mode.Sleep ? 0.25 : 0;
+            tailRate = m == Mode.Sit ? 1.8 : m == Mode.Groom ? 1.2 : m == Mode.Loaf ? 0.9 : m == Mode.Sleep ? 0.25 : m == Mode.Belly ? 5.5 : m == Mode.Bask ? 0.6 : 0;
             if (m == Mode.Sit && holdT <= 0 && rnd.NextDouble() < 0.1) { sayText = "야옹~"; sayT = 1.6; }
         }
 
@@ -1271,7 +1404,7 @@ namespace HaemaPlan
             t = 0;
             legT = 0;
             headWant = 0;
-            tailRate = speed > 100 ? 9 : 4.5;
+            tailRate = speed > 50 ? 7 : 3.6;
         }
 
         int RandomOtherRoom()
@@ -1282,9 +1415,10 @@ namespace HaemaPlan
             return b >= room && room >= 0 ? b + 1 : b;
         }
 
+        // an unhurried walk: a cat at home ambles
         void Wander()
         {
-            if (room < 0 || room >= Map.Rooms.Count) { Go(rnd.Next(Map.Rooms.Count), 42, null); return; }
+            if (room < 0 || room >= Map.Rooms.Count) { Go(rnd.Next(Map.Rooms.Count), 28, null); return; }
             Point target = Pos;
             for (int i = 0; i < 8; i++)
             {
@@ -1294,7 +1428,7 @@ namespace HaemaPlan
             path.Clear();
             path.Add(target);
             destRoom = room;
-            speed = 34 + rnd.NextDouble() * 14;
+            speed = 20 + rnd.NextDouble() * 8;
             BeginWalk();
         }
 
@@ -1347,7 +1481,7 @@ namespace HaemaPlan
             path.Add(new Point(Map.DoorIn[room].X, Map.LaneY[lane]));
             AlongLanes(lane, kk, Map.Plan.Left + 60 + rnd.NextDouble() * Math.Max(10, Map.Plan.Width - 110));
             destRoom = -1 - kk;
-            speed = 42;
+            speed = 28;
             BeginWalk();
         }
 
@@ -1361,12 +1495,139 @@ namespace HaemaPlan
             }
             int s = rnd.Next(Map.Naps.Count);
             napNext = true;
-            Go(Map.NapRoom[s], 42, Map.Naps[s]);
+            Go(Map.NapRoom[s], 26, Map.Naps[s]);
+        }
+
+        PersonSim Friend() { return People != null && friend >= 0 && friend < People.Sims.Count ? People.Sims[friend] : null; }
+
+        // off to somebody who is sitting at a desk: weave about beside the chair, show its belly, then rest at their feet
+        bool GoFriend()
+        {
+            if (People == null) return false;
+            var sitting = new List<PersonSim>();
+            foreach (PersonSim s in People.Sims) if (s.Seated && s.RoomNow >= 0 && s.RoomNow < Map.Rooms.Count) sitting.Add(s);
+            if (sitting.Count == 0) return false;
+            PersonSim who = sitting[rnd.Next(sitting.Count)];
+            Rect r = Map.Rooms[who.RoomNow];
+            // It weaves between two spots and ends on the second. Above the chair where there is floor, otherwise behind it;
+            // never up and to the right, where the speech bubble of whoever sits there goes.
+            if (who.Pos.Y - r.Top > 40)
+            {
+                rubA = ClampTo(r, new Point(who.Pos.X + 8, who.Pos.Y - 28));
+                rubB = ClampTo(r, new Point(who.Pos.X - 30, who.Pos.Y - 26));
+            }
+            else
+            {
+                rubA = ClampTo(r, new Point(who.Pos.X - 30, who.Pos.Y + 6));
+                rubB = ClampTo(r, new Point(who.Pos.X - 46, who.Pos.Y - 6));
+            }
+            friend = who.Index;
+            errand = Errand.Friend;
+            rubLeft = 3 + rnd.Next(2);
+            Go(who.RoomNow, 26, rubA);
+            return true;
+        }
+
+        // off to lie in the sun under a window. By day only, unless it is asked to (force).
+        bool GoSun(bool force)
+        {
+            if (Map.Suns.Count == 0) return false;
+            int hour = DateTime.Now.Hour;
+            if (!force && !SunAlways && (hour < 7 || hour >= 18)) return false;
+            double total = 0;
+            foreach (double w in Map.SunWeight) total += w;
+            if (total <= 0) return false;
+            double pick = rnd.NextDouble() * total;
+            int s = 0;
+            for (int i = 0; i < Map.Suns.Count; i++)
+            {
+                if (Map.SunWeight[i] <= 0) continue;
+                s = i;
+                pick -= Map.SunWeight[i];
+                if (pick < 0) break;
+            }
+            sunAt = s;
+            sunShow = 0;
+            errand = Errand.Sun;
+            Go(Map.SunRoom[s], 28, Map.Suns[s]);
+            return true;
+        }
+
+        // From the menu: go and be sweet to somebody now (sun false), or go and lie in the sun now (sun true).
+        // Between two rooms it finishes the way it is on first.
+        public void Ask(bool sun)
+        {
+            if (Map == null || !Map.Valid) return;
+            wish = sun ? Errand.Sun : Errand.Friend;
+            int at = RoomAt();
+            if (at < 0 && mode == Mode.Walk) return;
+            if (at >= 0) room = at;
+            if (!Grant()) { sayText = "야옹?"; sayT = 1.6; }
+        }
+
+        bool Grant()
+        {
+            Errand w = wish;
+            wish = Errand.None;
+            path.Clear();
+            napNext = false;
+            zoomLeft = 0;
+            errand = Errand.None;
+            rubLeft = 0;
+            bool ok = w == Errand.Friend ? GoFriend() : w == Errand.Sun && GoSun(true);
+            if (!ok && mode == Mode.Walk) Begin(Mode.Sit, 2);
+            return ok;
         }
 
         void Arrive()
         {
             room = destRoom;
+            if (wish != Errand.None && Grant()) return;
+            if (errand == Errand.Friend)
+            {
+                PersonSim sitter = Friend();
+                if (sitter == null || !sitter.Seated || sitter.RoomNow != room)
+                {
+                    // they got up while it was on its way
+                    errand = Errand.None;
+                    rubLeft = 0;
+                    sayText = "야옹?";
+                    sayT = 1.6;
+                    Begin(Mode.Sit, 3 + rnd.NextDouble() * 3);
+                    return;
+                }
+                if (rubLeft > 0)
+                {
+                    // to and fro beside the chair, rubbing against it
+                    if (loveT <= 0) { sayText = "야옹~"; sayT = 1.6; }
+                    rubLeft--;
+                    path.Clear();
+                    path.Add(rubLeft % 2 == 0 ? rubB : rubA);
+                    speed = 15;
+                    loveT = 3.5;
+                    BeginWalk();
+                    return;
+                }
+                errand = Errand.None;
+                sitter.Notice(Cute[rnd.Next(Cute.Length)]);
+                loveT = 5;
+                Begin(Mode.Belly, 3.5 + rnd.NextDouble() * 2);
+                return;
+            }
+            if (errand == Errand.Sun)
+            {
+                errand = Errand.None;
+                if (sunAt >= 0 && sunAt < Map.Suns.Count && room >= 0)
+                {
+                    // along the window, legs towards the room
+                    Vector d = Map.SunDir[sunAt];
+                    heading = Norm(Math.Atan2(-d.X, d.Y) + (rnd.NextDouble() - 0.5) * 0.3);
+                    sayText = "따뜻해~";
+                    sayT = 1.8;
+                    Begin(Mode.Bask, 30 + rnd.NextDouble() * 40);
+                    return;
+                }
+            }
             if (napNext)
             {
                 napNext = false;
@@ -1377,13 +1638,13 @@ namespace HaemaPlan
             if (zoomLeft > 0 && room >= 0)
             {
                 zoomLeft--;
-                Go(RandomOtherRoom(), 190, null);
+                Go(RandomOtherRoom(), 80, null);
                 return;
             }
             double r = rnd.NextDouble();
-            if (room < 0 || r < 0.50) Begin(Mode.Sit, 2 + rnd.NextDouble() * 5);
+            if (room < 0 || r < 0.50) Begin(Mode.Sit, 3 + rnd.NextDouble() * 6);
             else if (r < 0.66) Begin(Mode.Groom, 3 + rnd.NextDouble() * 3);
-            else if (r < 0.80) Begin(Mode.Loaf, 6 + rnd.NextDouble() * 9);
+            else if (r < 0.82) Begin(Mode.Loaf, 8 + rnd.NextDouble() * 12);
             else Wander();
         }
 
@@ -1393,10 +1654,16 @@ namespace HaemaPlan
             switch (mode)
             {
                 case Mode.Sleep:
+                case Mode.Bask:
                     Begin(Mode.Stretch, 1.4);
                     break;
                 case Mode.Stretch:
                     Wander();
+                    break;
+                case Mode.Belly:
+                    // it has had its fuss: now a rest where it is, at their feet
+                    sleepAfterLoaf = r < 0.5;
+                    Begin(Mode.Loaf, 12 + rnd.NextDouble() * 18);
                     break;
                 case Mode.Loaf:
                     if (sleepAfterLoaf || r < 0.3)
@@ -1410,12 +1677,14 @@ namespace HaemaPlan
                     if (r < 0.6) Begin(Mode.Sit, 2 + rnd.NextDouble() * 3); else Wander();
                     break;
                 default:
-                    if (room < 0) Go(rnd.Next(Map.Rooms.Count), 42, null);
-                    else if (r < 0.38) Wander();
-                    else if (r < 0.62) Go(RandomOtherRoom(), 44, null);
-                    else if (r < 0.72) Begin(Mode.Groom, 3 + rnd.NextDouble() * 3);
-                    else if (r < 0.82) Begin(Mode.Loaf, 6 + rnd.NextDouble() * 9);
-                    else if (r < 0.89) { zoomLeft = 1 + rnd.Next(2); Go(RandomOtherRoom(), 190, null); }
+                    if (room < 0) Go(rnd.Next(Map.Rooms.Count), 28, null);
+                    else if (r < 0.26) Wander();
+                    else if (r < 0.40) Go(RandomOtherRoom(), 28, null);
+                    else if (r < 0.50) Begin(Mode.Groom, 3 + rnd.NextDouble() * 3);
+                    else if (r < 0.61) Begin(Mode.Loaf, 8 + rnd.NextDouble() * 12);
+                    else if (r < 0.76) { if (!GoFriend()) Wander(); }
+                    else if (r < 0.87) { if (!GoSun(false)) Begin(Mode.Loaf, 8 + rnd.NextDouble() * 12); }
+                    else if (r < 0.90) { zoomLeft = 1; Go(RandomOtherRoom(), 80, null); }
                     else if (r < 0.95) GoHall();
                     else GoNap();
                     break;
@@ -1435,7 +1704,12 @@ namespace HaemaPlan
             if (sayT > 0) sayT -= dt;
             if (holdT > 0) holdT -= dt;
             if (petT > 0) petT -= dt;
+            if (loveT > 0) loveT -= dt;
             headTurn += Store.Clamp(headWant - headTurn, -3.5 * dt, 3.5 * dt);
+
+            // the patch of sunlight comes up as the cat gets to the window, and goes when it leaves
+            bool sunny = mode == Mode.Bask || (errand == Errand.Sun && mode == Mode.Walk && path.Count <= 1);
+            sunShow = Store.Clamp(sunShow + (sunny ? 0.9 : -0.45) * dt, 0, 1);
 
             // a moving pointer in the same room is interesting
             bool watching = false;
@@ -1453,13 +1727,13 @@ namespace HaemaPlan
                         watching = true;
                         Vector d = mp - Pos;
                         headWant = Store.Clamp(Norm(Math.Atan2(d.Y, d.X) - heading), -1.1, 1.1);
-                        if (mode == Mode.Sit && holdT <= 0 && pounceCool <= 0 && d.Length > 40 && rnd.NextDouble() < dt * 0.5)
+                        if (mode == Mode.Sit && holdT <= 0 && pounceCool <= 0 && d.Length > 40 && rnd.NextDouble() < dt * 0.3)
                         {
-                            pounceCool = 14 + rnd.NextDouble() * 16;
+                            pounceCool = 20 + rnd.NextDouble() * 20;
                             path.Clear();
                             path.Add(ClampTo(Map.Rooms[room], mp));
                             destRoom = room;
-                            speed = 120;
+                            speed = 60;
                             BeginWalk();
                         }
                     }
@@ -1474,16 +1748,17 @@ namespace HaemaPlan
                 Point target = path[0];
                 Vector d = target - Pos;
                 double dist = d.Length;
+                if (legT == 0) legMax = dist / Math.Max(8, speed) * 2.5 + 6;      // far longer than that on one stretch: it is stuck
                 legT += dt;
-                if (dist < (path.Count == 1 ? 2.5 : 4.5) || legT > 20)
+                if (dist < (path.Count == 1 ? 2.5 : 4.5) || legT > legMax)
                 {
-                    if (legT > 20) Pos = target;
+                    if (legT > legMax) Pos = target;
                     path.RemoveAt(0);
                     legT = 0;
                     return;
                 }
                 double err = Norm(Math.Atan2(d.Y, d.X) - heading);
-                double turn = (speed > 100 ? 9.0 : 4.2) * (1 + 28 / (dist + 4));
+                double turn = (speed > 50 ? 7.0 : 4.2) * (1 + 28 / (dist + 4));
                 heading = Norm(heading + Store.Clamp(err, -turn * dt, turn * dt));
                 double f = Math.Abs(err) > 1.3 ? 0.12 : 0.3 + 0.7 * Math.Cos(err);
                 double step = Math.Min(speed * f * dt, dist);
@@ -1502,13 +1777,42 @@ namespace HaemaPlan
             }
         }
 
+        // the light a window throws on the floor: two or three panes, slanting a little
+        static void DrawSun(DrawingContext dc, Point win, Vector dir, double len, double show)
+        {
+            var across = new Vector(-dir.Y, dir.X);
+            int panes = len < 70 ? 2 : 3;
+            double gap = 3, pane = (len - gap * (panes - 1)) / panes, near = 3, far = CatMap.SunDepth;
+            Brush warm = Ui.B(Color.FromArgb((byte)(120 * show), 255, 221, 112)), glow = Ui.B(Color.FromArgb((byte)(44 * show), 255, 240, 176));
+            bool sideways = Math.Abs(dir.X) > 0.5;
+            double mid = (near + far) / 2;
+            dc.DrawEllipse(glow, null, win + across * (CatMap.SunSlant * mid) + dir * mid, sideways ? far * 0.72 : len * 0.66, sideways ? len * 0.66 : far * 0.72);
+            for (int i = 0; i < panes; i++)
+            {
+                double u0 = -len / 2 + i * (pane + gap), u1 = u0 + pane;
+                var g = new StreamGeometry();
+                using (var c = g.Open())
+                {
+                    c.BeginFigure(win + across * (u0 + CatMap.SunSlant * near) + dir * near, true, true);
+                    c.LineTo(win + across * (u1 + CatMap.SunSlant * near) + dir * near, true, false);
+                    c.LineTo(win + across * (u1 + CatMap.SunSlant * far) + dir * far, true, false);
+                    c.LineTo(win + across * (u0 + CatMap.SunSlant * far) + dir * far, true, false);
+                }
+                g.Freeze();
+                dc.DrawGeometry(warm, null, g);
+            }
+        }
+
         protected override void OnRender(DrawingContext dc)
         {
             if (Map == null || !Map.Valid) return;
+            if (sunShow > 0.01 && sunAt >= 0 && sunAt < Map.Suns.Count) DrawSun(dc, Map.SunWin[sunAt], Map.SunDir[sunAt], Map.SunLen[sunAt], sunShow);
             CatPose pose = mode == Mode.Walk ? CatPose.Walk : mode == Mode.Sit ? CatPose.Sit : mode == Mode.Groom ? CatPose.Groom
-                : mode == Mode.Loaf ? CatPose.Loaf : mode == Mode.Sleep ? CatPose.Sleep : CatPose.Stretch;
+                : mode == Mode.Loaf ? CatPose.Loaf : mode == Mode.Sleep ? CatPose.Sleep : mode == Mode.Belly ? CatPose.Belly
+                : mode == Mode.Bask ? CatPose.Bask : CatPose.Stretch;
             double ht = mode == Mode.Groom ? 1.15 + 0.16 * Math.Sin(t * 11) : headTurn;
-            CatArt.Draw(dc, Pos, heading, pose, gait, tail, ht, breath, Scale);
+            double turn = mode == Mode.Belly ? 0.2 * Math.Sin(t * 4.6) : 0;       // rolling from side to side
+            CatArt.Draw(dc, Pos, heading + turn, pose, gait, tail, ht, breath, Scale);
             if (mode == Mode.Sleep)
             {
                 for (int i = 0; i < 3; i++)
@@ -1519,9 +1823,9 @@ namespace HaemaPlan
                     dc.DrawText(z, new Point(Pos.X + 12 + 10 * ph + 3 * Math.Sin(ph * 7), Pos.Y - 16 - 24 * ph));
                 }
             }
-            if (petT > 0)
+            if (petT > 0 || loveT > 0)
             {
-                // little hearts while it is being stroked
+                // little hearts while it is being stroked, or making a fuss of somebody
                 for (int i = 0; i < 2; i++)
                 {
                     double ph = (breath * 0.2 + i / 2.0) % 1.0;
@@ -2048,6 +2352,10 @@ namespace HaemaPlan
         public void Reset() { placed = false; }
         public bool GoesOut { get { return kinds.Contains("smoke") || kinds.Contains("walk"); } }
         public bool AtLunch { get { return lunching; } }        // on the way to the table, or at it
+        public bool Seated { get { return mode == Mode.Desk || mode == Mode.Sip; } }
+        public int RoomNow { get { return room; } }
+        // the cat has come over to say hello
+        public void Notice(string text) { if (Seated && SayT <= 0) Speak(text); }
         bool HasSeat(CatMap map) { return Lunch != null && Index < Lunch.Seats.Count && Lunch.Room >= 0 && Lunch.Room < map.Rooms.Count; }
 
         // the kinds of break somebody takes; "cat,coffee" means the two take turns
@@ -3618,6 +3926,10 @@ namespace HaemaPlan
         {
             SetWindowPos(h, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
+        public static void BringUp(IntPtr h)
+        {
+            SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);      // HWND_TOP
+        }
     }
 
     // ------------------------------------------------------------------ main window
@@ -3660,6 +3972,7 @@ namespace HaemaPlan
         List<Grid> rowGrids = new List<Grid>();
         List<HallView> hallViews = new List<HallView>();
         string snapshotPath, loadError;
+        bool firstRun, calmStart = App.Quiet;
         DispatcherTimer statusTimer;
         bool peeking;
         IntPtr hwnd;
@@ -3700,7 +4013,7 @@ namespace HaemaPlan
                 Left = Store.Clamp(Plan.Left, vl, Math.Max(vl, vr - 200));
                 Top = Store.Clamp(Plan.Top, vt, Math.Max(vt, vb - 120));
             }
-            if (App.ProbePath != null && !Plan.Maximized) ShowActivated = false;
+            if ((App.ProbePath != null || App.Quiet) && !Plan.Maximized) ShowActivated = false;
 
             root = new Border { Background = PaperBrush(), BorderBrush = Ui.B(Ui.C(0xD8CFC2)), BorderThickness = new Thickness(1) };
             var dock = new DockPanel();
@@ -3720,6 +4033,7 @@ namespace HaemaPlan
             cat = new CatLayer(snapshot != null ? 7 : -1);
             host.Children.Add(cat);
             people = new PeopleLayer { Cat = cat };
+            cat.People = people;
             host.Children.Add(people);
             host.Children.Add(BuildUpdateBar());
             todo = new TodoPanel(Plan, delegate { Save(); });
@@ -4180,7 +4494,25 @@ namespace HaemaPlan
                     m.Naps.Add(new Point(rp.X + nap.Value.X, rp.Y + nap.Value.Y));
                     m.NapRoom.Add(m.Rooms.Count - 1);
                 }
+                foreach (double[] win in ch.Windows(w, h))
+                {
+                    var dir = new Vector(win[2], win[3]);
+                    var at = new Point(rp.X + win[0], rp.Y + win[1]);
+                    Rect floor = m.Rooms[m.Rooms.Count - 1];
+                    Point spot = at + dir * 26 + new Vector(-dir.Y, dir.X) * (CatMap.SunSlant * 26);
+                    spot = new Point(Store.Clamp(spot.X, floor.Left, floor.Right), Store.Clamp(spot.Y, floor.Top, floor.Bottom));
+                    // under a window at the bottom the floor is bare; at the sides only below the folders;
+                    // at the top it would lie on the room's name, so those are for plans that have nothing else
+                    double weight = dir.Y < -0.5 ? 3 : dir.Y > 0.5 ? 0 : (spot.Y > rp.Y + rv.TilesBottom + 14 ? 2 : 0.5);
+                    m.SunWin.Add(at);
+                    m.SunDir.Add(dir);
+                    m.SunLen.Add(win[4]);
+                    m.Suns.Add(spot);
+                    m.SunRoom.Add(m.Rooms.Count - 1);
+                    m.SunWeight.Add(weight);
+                }
             }
+            if (!m.SunWeight.Any(x => x > 0)) for (int i = 0; i < m.SunWeight.Count; i++) m.SunWeight[i] = 1;
             cat.SetMap(m);
             people.SetMap(m);
         }
@@ -4189,6 +4521,7 @@ namespace HaemaPlan
         void LoadPlan()
         {
             Plan p = null;
+            firstRun = !File.Exists(Store.FilePath);
             try { p = Store.Load(); }
             catch (Exception ex)
             {
@@ -4627,13 +4960,28 @@ namespace HaemaPlan
                     Store.FilePath = keep;
                 }
             });
+            step("starter", delegate
+            {
+                Plan g = Store.Generic();
+                if (g.People.Count < 3 || g.Lunch.Length == 0 || !g.TodoShown || g.Rows.Count != 2) throw new Exception("first-run plan: " + g.People.Count + " people, lunch '" + g.Lunch + "'");
+                Plan st = Store.FromStarter("{ \"title\": \"팀\", \"lunch\": \"11:30-12:00\", \"todoShown\": true, \"window\": { \"left\": 50, \"top\": 60, \"hidden\": true }, \"people\": [ { \"name\": \"가\" } ], "
+                    + "\"rows\": [ { \"rooms\": [ { \"name\": \"공용\", \"items\": [ { \"name\": \"자료\", \"path\": \"\\\\\\\\10.0.0.1\\\\share\" }, { \"name\": \"문서\", \"path\": \"{documents}\" } ] } ] } ] }");
+                if (st == null || st.Title != "팀" || st.Lunch != "11:30-12:00" || !st.TodoShown || st.People.Count != 1 || !double.IsNaN(st.Left) || st.Hidden) throw new Exception("the starting plan was not taken over");
+                List<Item> got = st.Rows[0].Rooms[0].Items;
+                if (got.Count < 1 || got[0].Path != "\\\\10.0.0.1\\share") throw new Exception("a folder of the starting plan was lost");
+                if (got.Any(x => x.Path.Contains("{"))) throw new Exception("{documents} was not filled in");
+                if (Store.FromStarter("{ \"title\": \"빈 것\" }") != null) throw new Exception("a starting plan without rooms must be ignored");
+            });
             step("cat", delegate
             {
                 UpdateLayout();
                 UpdateAxis();
                 CatMap map = cat.Map;
                 if (map == null || !map.Valid) throw new Exception("no map");
+                foreach (PersonSim s in people.Sims) s.Settle(map);
                 var c = new CatLayer(11);
+                c.People = people;
+                c.SunAlways = true;
                 c.SetMap(map);
                 var seen = new HashSet<string>();
                 int inWall = 0;
@@ -4641,16 +4989,45 @@ namespace HaemaPlan
                 {
                     Point? mouse = null;
                     if (i % 900 < 220) mouse = new Point(map.Rooms[0].X + (i % 37) * 4, map.Rooms[0].Y + 20 + (i % 11) * 3);
+                    if (i == 30000) c.Ask(true);
+                    if (i == 60000) c.Ask(false);
                     c.Step(0.033, mouse);
                     seen.Add(c.ModeName);
                     if (double.IsNaN(c.Pos.X) || double.IsNaN(c.Pos.Y)) throw new Exception("NaN at step " + i);
                     if (!map.Walkable(c.Pos)) { inWall++; if (inWall == 1) log.AppendLine("     first off-path point " + c.Pos + " at step " + i + " (" + c.ModeName + ")"); }
                 }
-                log.AppendLine("     cat modes: " + string.Join(",", seen) + "  travelled " + (int)c.Travelled + "px  rooms " + map.Rooms.Count + "  lanes " + map.LaneY.Count + "  naps " + map.Naps.Count);
+                log.AppendLine("     cat modes: " + string.Join(",", seen) + "  travelled " + (int)c.Travelled + "px  rooms " + map.Rooms.Count + "  lanes " + map.LaneY.Count + "  naps " + map.Naps.Count
+                    + "  windows " + map.Suns.Count + "  people at desks " + people.Sims.Count(x => x.Seated && x.RoomNow >= 0));
                 if (seen.Count < 6) throw new Exception("only saw " + string.Join(",", seen));
+                if (people.Sims.Any(x => x.Seated && x.RoomNow >= 0) && !seen.Contains("Belly")) throw new Exception("never went to make a fuss of anybody");
+                if (map.Suns.Count > 0 && !seen.Contains("Bask")) throw new Exception("never lay in the sun");
                 if (c.Travelled < 5000) throw new Exception("barely moved: " + c.Travelled);
                 if (inWall > 0) throw new Exception("stepped through a wall " + inWall + " times");
                 CatArt.SaveSheet(IOPath.Combine(dir, "cat.png"));
+
+                // the pictures: this plan's own cat under a window, and at somebody's feet
+                if (Plan.Cat)
+                {
+                    foreach (PersonSim s in people.Sims) s.SayT = 0;
+                    cat.Ask(true);
+                    for (int i = 0; i < 30000 && cat.ModeName != "Bask"; i++) cat.Step(0.033, null);
+                    if (map.Suns.Count > 0 && cat.ModeName != "Bask") throw new Exception("asked to lie in the sun, but it is " + cat.ModeName);
+                    for (int i = 0; i < 90; i++) cat.Step(0.033, null);
+                    cat.InvalidateVisual();
+                    UpdateLayout();
+                    SavePng(root, IOPath.Combine(dir, "sun.png"));
+                    if (people.Sims.Any(x => x.Seated && x.RoomNow >= 0))
+                    {
+                        cat.Ask(false);
+                        for (int i = 0; i < 30000 && cat.ModeName != "Belly"; i++) cat.Step(0.033, null);
+                        if (cat.ModeName != "Belly") throw new Exception("asked to go to somebody, but it is " + cat.ModeName);
+                        for (int i = 0; i < 20; i++) cat.Step(0.033, null);
+                        cat.InvalidateVisual();
+                        people.InvalidateVisual();
+                        UpdateLayout();
+                        SavePng(root, IOPath.Combine(dir, "fuss.png"));
+                    }
+                }
             });
             step("search", delegate
             {
@@ -4981,8 +5358,17 @@ namespace HaemaPlan
             });
             bgm.IsChecked = Plan.Background;
             m.Items.Add(bgm);
-            MenuItem cm = MI("고양이 풀어놓기", delegate { Plan.Cat = !Plan.Cat; ApplyCat(); Save(); });
-            cm.IsChecked = Plan.Cat;
+            var cm = new MenuItem { Header = "고양이" };
+            MenuItem loose = MI("풀어놓기", delegate { Plan.Cat = !Plan.Cat; ApplyCat(); Save(); });
+            loose.IsChecked = Plan.Cat;
+            cm.Items.Add(loose);
+            cm.Items.Add(new Separator());
+            MenuItem sweet = MI("지금 사람 곁에 가서 애교 부리기", delegate { cat.Ask(false); SetStatus("고양이가 자리에 앉아 있는 사람을 찾아가요"); });
+            sweet.IsEnabled = Plan.Cat && Plan.People.Count > 0;
+            cm.Items.Add(sweet);
+            MenuItem bask = MI("지금 창가에서 햇볕 쬐기", delegate { cat.Ask(true); SetStatus("고양이가 창가로 가요  ·  평소에는 낮(7~18시)에만 가요"); });
+            bask.IsEnabled = Plan.Cat;
+            cm.Items.Add(bask);
             m.Items.Add(cm);
             MenuItem tdm = MI("체크리스트 보이기 (오른쪽)", delegate { ToggleTodo(); });
             tdm.IsChecked = Plan.TodoShown;
@@ -5323,7 +5709,11 @@ namespace HaemaPlan
         void StartUp()
         {
             if (App.Updated) SetStatus("새 버전(" + Updater.Text(Updater.Current) + ")으로 업데이트했어요");
+            if (Plan.Hidden) Plan.Hidden = false;
+            // keep what a first run starts with (a team's starting plan above all), even if nothing is changed in it
+            if (firstRun) { firstRun = false; Save(); }
             if (Plan.Pinned && !App.Quiet) Dispatcher.BeginInvoke(new Action(BringToFront), DispatcherPriority.ApplicationIdle);
+            Dispatcher.BeginInvoke(new Action(delegate { calmStart = false; }), DispatcherPriority.ApplicationIdle);
         }
 
         // ---------------------------------------------------------- staying on in the background
@@ -5379,6 +5769,7 @@ namespace HaemaPlan
         void HideToTray()
         {
             Hide();
+            if (!Plan.Hidden) { Plan.Hidden = true; Save(); }      // a quiet start with Windows then keeps it put away
             if (tray == null || trayHintShown) return;
             trayHintShown = true;
             try { tray.ShowBalloonTip(4000, Plan.Title, "창은 닫았지만 계속 켜져 있어요. 이 아이콘을 누르면 다시 열려요.", System.Windows.Forms.ToolTipIcon.None); } catch { }
@@ -5531,7 +5922,7 @@ namespace HaemaPlan
             Plan.Pinned = !Plan.Pinned;
             ApplyPin();
             Save();
-            SetStatus(Plan.Pinned ? "바탕화면에 붙였어요 — 다른 창 뒤에 깔려 있어요 (바로가기를 다시 실행하면 앞으로 나와요)" : "일반 창으로 돌아왔어요");
+            SetStatus(Plan.Pinned ? "바탕화면에 붙였어요 — 다른 창 뒤에 깔려 있고, 작업 표시줄 단추를 누르면 앞으로 나와요" : "일반 창으로 돌아왔어요");
         }
 
         void ApplyPin()
@@ -5539,7 +5930,7 @@ namespace HaemaPlan
             if (hwnd == IntPtr.Zero) return;
             if (Plan.Pinned)
             {
-                ShowInTaskbar = false;
+                // it keeps its taskbar button: that is how it is called up from under the other windows
                 IntPtr desk = Native.FindWindow("Progman", null);
                 if (desk != IntPtr.Zero) Native.SetOwner(hwnd, desk);
                 Native.SendToBottom(hwnd);
@@ -5563,6 +5954,13 @@ namespace HaemaPlan
                 pos.flags &= ~Native.SWP_NOZORDER;
                 Marshal.StructureToPtr(pos, lp, false);
             }
+            // WM_ACTIVATE through the taskbar or Alt+Tab (not by a click on the window itself): a pinned plan comes up
+            // from under the other windows, and goes back down when something else is used
+            if (msg == 0x0006 && ((int)wp.ToInt64() & 0xFFFF) == 1 && Plan.Pinned && !peeking && snapshotPath == null)
+            {
+                if (calmStart) calmStart = false;      // Windows showing the window at a quiet start: stay down
+                else Dispatcher.BeginInvoke(new Action(Peek));
+            }
             // WM_STYLECHANGING for the extended style: stop here, or WPF's own handler strips WS_EX_LAYERED again
             if (msg == 0x007C && layeredOk && (int)wp.ToInt64() == -20) handled = true;
             // WM_STYLECHANGED: something else (WPF, when it rewrites its window styles) dropped the layered bit; put it back
@@ -5571,9 +5969,17 @@ namespace HaemaPlan
             return IntPtr.Zero;
         }
 
+        void Peek()
+        {
+            if (!Plan.Pinned || peeking || !IsActive || hwnd == IntPtr.Zero) return;
+            peeking = true;
+            Native.BringUp(hwnd);
+        }
+
         public void BringToFront()
         {
             if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            if (Plan.Hidden) { Plan.Hidden = false; Save(); }
             peeking = true;
             Show();
             Activate();
@@ -5788,8 +6194,8 @@ namespace HaemaPlan
                 t.IsBackground = true;
                 t.Start();
             }
-            // started with Windows and not living on the desktop: wait in the notification area until asked for
-            if (normal && Quiet && !win.Plan.Pinned && win.HasTray) { app.MainWindow = win; app.Run(); }
+            // started with Windows: the plan comes up as it was left; one that had been put away waits in the notification area
+            if (normal && Quiet && win.Plan.Hidden && win.HasTray) { app.MainWindow = win; app.Run(); }
             else app.Run(win);
             GC.KeepAlive(mutex);
         }
