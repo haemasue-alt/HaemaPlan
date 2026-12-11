@@ -1935,7 +1935,7 @@ namespace HaemaPlan
         static readonly Pen ChairEdge = Ui.P(Ui.C(0xA99F92), 0.8), Glass = Ui.P(Ui.C(0x1E1B1A), 1.5), GlassThin = Ui.P(Ui.C(0x1E1B1A), 0.8), Part = Ui.P(Ui.C(0x5E524C), 0.8),
             TagEdge = Ui.P(Ui.Line, 1), Cig = Ui.P(Colors.White, 1.5), Stick = Ui.P(Ui.C(0x8A6A4A), 0.8), BagEdge = Ui.P(Ui.C(0xC79A2C), 0.9), Strap = Ui.P(Ui.C(0xC79A2C), 1.3), CupEdge = Ui.P(Ui.C(0xA99F92), 0.7),
             PenBody = Ui.P(Ui.C(0x2F3B5C), 1.4), NoteEdge = Ui.P(Ui.C(0xE0B53C), 1.1);
-        static readonly Brush NoteBack = Ui.B(Ui.C(0xFFF1A8));
+        static readonly Brush NoteBack = Ui.B(Ui.C(0xFFF1A8)), OrnamentA = Ui.B(Ui.C(0xE2483D)), OrnamentB = Ui.B(Ui.C(0xF2C230));
 
         public static readonly string[] ColorNames = { "흰색", "검정", "남색", "회색", "베이지", "카키", "빨강", "분홍", "하늘", "갈색" };
         static readonly uint[] ColorValues = { 0xFAFAF6, 0x2B2B2E, 0x2F3B5C, 0x8E9096, 0xD9C7A6, 0x6F7550, 0xC8463C, 0xF0B6C4, 0x9CC3E6, 0x7A5A44 };
@@ -1984,7 +1984,7 @@ namespace HaemaPlan
 
             dc.PushTransform(new RotateTransform(deg));
             dc.PushTransform(new ScaleTransform(scale, scale));
-            if (pose == 1 || pose >= 5) dc.DrawRoundedRectangle(Chair, ChairEdge, new Rect(-14.5, -10.5, 17, 21), 5, 5);
+            if ((pose == 1 || pose >= 5) && pose != 9) dc.DrawRoundedRectangle(Chair, ChairEdge, new Rect(-14.5, -10.5, 17, 21), 5, 5);
             else
             {
                 dc.DrawEllipse(Shoe, null, new Point(3.5 + 6 * s1, -5.2), 5, 3.1);
@@ -2021,6 +2021,13 @@ namespace HaemaPlan
                     la = new Point(8.2, -8.6);
                     ra = new Point(8.6 + 0.7 * Math.Sin(anim * 9), 7.4 + 0.6 * Math.Sin(anim * 6.1 + 1));
                 }
+            }
+            else if (pose == 9)
+            {
+                // at the tree: the hands go up to the branches in turn, hanging things on them
+                double up = Math.Max(0, Math.Sin(anim * 1.6)), up2 = Math.Max(0, Math.Sin(anim * 1.6 + 2.4));
+                la = new Point(7 + 5 * up2, -8.4 + 2 * up2);
+                ra = new Point(7 + 5 * up, 8.4 - 2 * up);
             }
             else if (pose == 1) { la = new Point(6.5 + 0.9 * Math.Sin(anim * 10), -9.8); ra = new Point(6.5 + 0.9 * Math.Sin(anim * 10 + 2.1), 9.8); }
             else if (pose == 5)
@@ -2063,6 +2070,7 @@ namespace HaemaPlan
                 dc.DrawLine(Stick, new Point(rh.X - 0.4, rh.Y + 2.4), new Point(tip.X + 0.9, tip.Y + 0.9));
             }
             else if (pose == 8 && doing != "type") dc.DrawLine(PenBody, new Point(rh.X - 1.6, rh.Y + 2.6), new Point(rh.X + 4.4, rh.Y - 2.8));      // a pen
+            else if (pose == 9) dc.DrawEllipse(who.Name != null && who.Name.Length % 2 == 0 ? OrnamentA : OrnamentB, null, new Point(rh.X + 2.2, rh.Y), 2.4, 2.4);      // a bauble
             dc.DrawEllipse(Skin, null, lh, 2.5, 2.5);
             dc.DrawEllipse(Skin, null, rh, 2.5, 2.5);
             dc.DrawEllipse(sleeve, sleeveEdge, la, arx, ary);
@@ -2500,7 +2508,25 @@ namespace HaemaPlan
     // What brings everybody to the table: lunch, coffee and a chat, or the study group.
     static class Gather
     {
-        public const int None = -1, Meal = 0, Coffee = 1, Study = 2;
+        public const int None = -1, Meal = 0, Coffee = 1, Study = 2, Tree = 3;
+
+        // December: from the 12th to Christmas Day, 4 to 6 in the afternoon, the four of them put up the tree together
+        public const int TreeFrom = 16 * 60, TreeTo = 18 * 60, TreeFirstDay = 11, TreeLastDay = 25;
+        public static bool TreeTime(DateTime now)
+        {
+            if (now.Month != 12 || now.Day < TreeFirstDay || now.Day > TreeLastDay) return false;
+            double m = now.TimeOfDay.TotalMinutes;
+            return m >= TreeFrom && m < TreeTo;
+        }
+
+        // how far the tree has come: a little more each afternoon, done on the 25th
+        public static double TreeDone(DateTime now)
+        {
+            if (now.Month != 12 || now.Day < TreeFirstDay) return 0.15;
+            if (now.Day > TreeLastDay) return 1;
+            double today = Store.Clamp((now.TimeOfDay.TotalMinutes - TreeFrom) / (TreeTo - TreeFrom), 0, 1);
+            return Store.Clamp((now.Day - TreeFirstDay + today) / (TreeLastDay - TreeFirstDay + 1.0), 0.15, 1);
+        }
         static DateTime slotDay = DateTime.MinValue;
         static List<int[]> slots;
 
@@ -2549,8 +2575,9 @@ namespace HaemaPlan
         }
 
         // what the clock says: the lunch hour (on Thursdays the study group meets instead), a coffee break, or nothing
-        public static int At(DateTime now, int lunchFrom, int lunchTo, bool coffee, bool study)
+        public static int At(DateTime now, int lunchFrom, int lunchTo, bool coffee, bool study, bool tree = true)
         {
+            if (tree && TreeTime(now)) return Tree;
             if (lunchFrom >= 0 && LunchSpot.On(lunchFrom, lunchTo, now)) return study && now.DayOfWeek == DayOfWeek.Thursday ? Study : Meal;
             return coffee && CoffeeOn(now, lunchFrom, lunchTo) ? Coffee : None;
         }
@@ -2565,6 +2592,33 @@ namespace HaemaPlan
         public readonly List<Point> Seats = new List<Point>();
         public readonly List<double> Facing = new List<double>();
         public readonly List<bool> Boxed = new List<bool>();        // true for somebody who brings a lunch box from home
+        // round the Christmas tree everybody stands in a ring instead of sitting at the table
+        public const double TreeR = 34;
+        readonly List<Point> tableSeats = new List<Point>(), ringSeats = new List<Point>();
+        readonly List<double> tableFacing = new List<double>(), ringFacing = new List<double>();
+        public bool TreeMode { get; private set; }
+        public Point Center { get { return new Point(Table.X + Table.Width / 2, Table.Y + Table.Height / 2); } }
+        public void UseTree(bool tree)
+        {
+            if (tableSeats.Count == 0) { tableSeats.AddRange(Seats); tableFacing.AddRange(Facing); MakeRing(); }
+            if (tree == TreeMode) return;
+            TreeMode = tree;
+            Seats.Clear(); Facing.Clear();
+            Seats.AddRange(tree ? ringSeats : tableSeats);
+            Facing.AddRange(tree ? ringFacing : tableFacing);
+        }
+        void MakeRing()
+        {
+            int n = tableSeats.Count;
+            Point c = Center;
+            for (int i = 0; i < n; i++)
+            {
+                double a = -Math.PI / 2 + 2 * Math.PI * (i + 0.5) / n, r = TreeR + 26;
+                var p = new Point(c.X + r * Math.Cos(a), c.Y + r * Math.Sin(a));
+                ringSeats.Add(new Point(Store.Clamp(p.X, Bounds.Left + 4, Bounds.Right - 4), Store.Clamp(p.Y, Bounds.Top + 4, Bounds.Bottom - 4)));
+                ringFacing.Add(a + Math.PI);
+            }
+        }
         static readonly string[] Words = { "식당", "탕비", "라운지", "휴게", "카페", "회의", "lounge", "cafe", "kitchen", "dining", "canteen", "meeting" };
         static readonly Brush Wood = Ui.B(Ui.C(0xE9CDA6)), Shade = Ui.B(Color.FromArgb(38, 60, 40, 20)), Tray = Ui.B(Ui.C(0xF5F2EC)), Box = Ui.B(Ui.C(0xF6D36B)), Rice = Ui.B(Ui.C(0xFFFDF8)),
             Soup = Ui.B(Ui.C(0xD98B4A)), Green = Ui.B(Ui.C(0x8DB36B)), Red = Ui.B(Ui.C(0xD9583B)), Egg = Ui.B(Ui.C(0xF2CF63)), Pot = Ui.B(Ui.C(0x4A4744)), Stew = Ui.B(Ui.C(0xD5653A));
@@ -2660,6 +2714,16 @@ namespace HaemaPlan
         {
             var way = new List<Point>();
             Point s = Seats[seat];
+            if (TreeMode)
+            {
+                // round the outside of the ring to one's own place
+                Point c = Center;
+                Vector v = s - c;
+                if (v.Length > 0.1) v.Normalize();
+                way.Add(new Point(Store.Clamp(c.X + v.X * (TreeR + 52), Bounds.Left, Bounds.Right), Store.Clamp(c.Y + v.Y * (TreeR + 52), Bounds.Top, Bounds.Bottom)));
+                way.Add(s);
+                return way;
+            }
             bool up = s.Y < Table.Top, fromUp = from.Y < Table.Top + Table.Height / 2;
             double behind = Store.Clamp(up ? s.Y - 22 : s.Y + 22, Bounds.Top - 8, Bounds.Bottom + 8);
             if (up != fromUp)
@@ -2689,6 +2753,7 @@ namespace HaemaPlan
         {
             if (show <= 0.01) return;
             dc.PushOpacity(Math.Min(1, show));
+            if (kind == Gather.Tree) { DrawTree(dc, anim); dc.Pop(); return; }
             dc.DrawRoundedRectangle(Shade, null, new Rect(Table.X + 2, Table.Y + 4, Table.Width, Table.Height), 10, 10);
             dc.DrawRoundedRectangle(Wood, WoodEdge, Table, 9, 9);
             dc.DrawRoundedRectangle(null, Grain, new Rect(Table.X + 3.5, Table.Y + 3.5, Table.Width - 7, Table.Height - 7), 6, 6);
@@ -2812,6 +2877,84 @@ namespace HaemaPlan
         }
 
         // the study group: a book, a laptop or a notebook at each place, and a pile of books down the middle
+        // the Christmas tree, seen from above: layers of branches, tinsel, baubles and lights (more of them each day), the star at the end
+        public static double TreeDone = 0.5;
+        static readonly Brush[] Needles = { Ui.B(Ui.C(0x2F7A4B)), Ui.B(Ui.C(0x3C8F58)), Ui.B(Ui.C(0x4FA468)) };
+        static readonly Brush[] Baubles = { Ui.B(Ui.C(0xE2483D)), Ui.B(Ui.C(0xF2C230)), Ui.B(Ui.C(0x4E8FD9)), Ui.B(Ui.C(0xF4F4F4)), Ui.B(Ui.C(0xC66BD1)) };
+        static readonly Brush StarGold = Ui.B(Ui.C(0xFFD54A)), TreeShade = Ui.B(Color.FromArgb(46, 30, 50, 30)), BoxRed = Ui.B(Ui.C(0xD9534A)), BoxGreen = Ui.B(Ui.C(0x5BA36E)), Ribbon = Ui.B(Ui.C(0xFFE08A));
+        static readonly Pen NeedleEdge = Ui.P(Ui.C(0x235E39), 0.9), Tinsel = Ui.P(Ui.C(0xF3CF5A), 1.4), StarEdge = Ui.P(Ui.C(0xC9961A), 0.8);
+
+        static StreamGeometry StarShape(Point c, double outer, double inner, int points, double turn)
+        {
+            var g = new StreamGeometry();
+            using (StreamGeometryContext ctx = g.Open())
+            {
+                for (int i = 0; i < points * 2; i++)
+                {
+                    double a = turn + Math.PI * i / points, r = i % 2 == 0 ? outer : inner;
+                    var p = new Point(c.X + r * Math.Cos(a), c.Y + r * Math.Sin(a));
+                    if (i == 0) ctx.BeginFigure(p, true, true); else ctx.LineTo(p, true, false);
+                }
+            }
+            g.Freeze();
+            return g;
+        }
+
+        void DrawTree(DrawingContext dc, double anim)
+        {
+            Point c = Center;
+            double done = Store.Clamp(TreeDone, 0, 1), R = TreeR;
+            dc.DrawEllipse(TreeShade, null, new Point(c.X + 3, c.Y + 5), R + 2, R + 2);
+            // presents round the foot of the tree, more as Christmas comes
+            int boxes = (int)Math.Round(done * 6);
+            for (int i = 0; i < boxes; i++)
+            {
+                double a = 0.5 + i * 1.05, r = R + 6;
+                var b = new Rect(c.X + r * Math.Cos(a) - 5, c.Y + r * Math.Sin(a) - 5, 10, 10);
+                dc.DrawRoundedRectangle(i % 2 == 0 ? BoxRed : BoxGreen, null, b, 1.5, 1.5);
+                dc.DrawRectangle(Ribbon, null, new Rect(b.X + 4, b.Y, 2, 10));
+                dc.DrawRectangle(Ribbon, null, new Rect(b.X, b.Y + 4, 10, 2));
+            }
+            for (int layer = 0; layer < 3; layer++)
+            {
+                double r = R * (1 - layer * 0.3);
+                dc.DrawGeometry(Needles[layer], NeedleEdge, StarShape(c, r, r * 0.72, 9, layer * 0.35));
+            }
+            // tinsel: a spiral that grows with the days
+            if (done > 0.2)
+            {
+                var g = new StreamGeometry();
+                using (StreamGeometryContext ctx = g.Open())
+                {
+                    double turns = 2.2 * Store.Clamp((done - 0.2) / 0.5, 0, 1);
+                    ctx.BeginFigure(new Point(c.X + R * 0.85, c.Y), false, false);
+                    for (double t = 0; t <= turns * 2 * Math.PI; t += 0.2)
+                    {
+                        double r = R * 0.85 * (1 - t / (2.6 * 2 * Math.PI));
+                        ctx.LineTo(new Point(c.X + r * Math.Cos(t), c.Y + r * Math.Sin(t)), true, true);
+                    }
+                }
+                g.Freeze();
+                dc.DrawGeometry(null, Tinsel, g);
+            }
+            // baubles and lights
+            var rnd = new Random(7);
+            int count = (int)Math.Round(4 + done * 22);
+            for (int i = 0; i < count; i++)
+            {
+                double a = rnd.NextDouble() * 2 * Math.PI, r = R * (0.25 + 0.65 * rnd.NextDouble());
+                var p = new Point(c.X + r * Math.Cos(a), c.Y + r * Math.Sin(a));
+                if (i % 3 == 2)
+                {
+                    double on = 0.5 + 0.5 * Math.Sin(anim * 3 + i);       // a twinkling light
+                    dc.DrawEllipse(Ui.B(Color.FromArgb((byte)(90 + 160 * on), 255, 236, 150)), null, p, 1.8, 1.8);
+                }
+                else dc.DrawEllipse(Baubles[i % Baubles.Length], null, p, 2.6, 2.6);
+            }
+            // the star goes on top at the very end
+            if (done >= 0.93) dc.DrawGeometry(StarGold, StarEdge, StarShape(c, 7.5, 3.2, 5, -Math.PI / 2));
+        }
+
         void DrawStudy(DrawingContext dc)
         {
             double cy = Table.Top + Table.Height / 2;
@@ -2918,7 +3061,7 @@ namespace HaemaPlan
                     case Mode.Out: return 3;
                     case Mode.Pet: return 4;
                     case Mode.Sip: return 5;
-                    case Mode.Lunch: return Meet == Gather.Coffee ? 7 : Meet == Gather.Study ? 8 : 6;
+                    case Mode.Lunch: return Meet == Gather.Coffee ? 7 : Meet == Gather.Study ? 8 : Meet == Gather.Tree ? 9 : 6;
                 }
                 return 2;
             }
@@ -2928,7 +3071,13 @@ namespace HaemaPlan
         public bool AtLunch { get { return lunching; } }        // on the way to the table, or at it
         public bool AtTable { get { return mode == Mode.Lunch; } }
         // small talk at the table (the layer sees to it that they speak one at a time)
-        public void Chat() { if (mode == Mode.Lunch && Meet != Gather.Meal) Speak(Pick(Meet == Gather.Study ? StudyChat : CoffeeChat)); }
+        public void Chat(int k)
+        {
+            if (mode != Mode.Lunch || Meet == Gather.Meal) return;
+            string[] list = Meet == Gather.Study ? StudyChat : Meet == Gather.Tree ? TreeChat : CoffeeChat;
+            Speak(list[(k & 0x7fffffff) % list.Length]);
+        }
+        public void Chat() { if (mode == Mode.Lunch && Meet != Gather.Meal) Speak(Pick(Meet == Gather.Study ? StudyChat : Meet == Gather.Tree ? TreeChat : CoffeeChat)); }
         string Pick(string[] words) { return words[rnd.Next(words.Length)]; }
         public bool Seated { get { return mode == Mode.Desk || mode == Mode.Sip; } }
         public int RoomNow { get { return room; } }
@@ -2970,6 +3119,34 @@ namespace HaemaPlan
             }
             double m = total - round * every;
             return m >= start && m < start + length;
+        }
+
+        public static uint Hash(long a) { return Mix(a, 2654435761); }
+
+        static uint NameHash(string name)
+        {
+            uint h = 2166136261;
+            unchecked { foreach (char c in name ?? "") h = (h ^ c) * 16777619; }
+            return h;
+        }
+
+        // Where somebody goes, by the clock and their name alone, so every launcher shows the same: the day is cut into
+        // slots (8 minutes at a desk, 2 for someone who wanders); in some of them they look into another room for a while.
+        // The room is picked by its place in the plan, so it is the same room wherever the plan is the same.
+        public static bool AwayAt(Person w, DateTime now, int rooms, out int pick, out double fx, out double fy)
+        {
+            bool wanders = w.Habit == "wander";
+            double slotMin = wanders ? 2 : 8, sec = now.TimeOfDay.TotalSeconds;
+            long day = now.Year * 372 + now.Month * 31 + now.Day, slot = (long)Math.Floor(sec / 60 / slotMin);
+            uint h = Mix(day * 10000 + slot, NameHash(w.Name));
+            double into = sec - slot * slotMin * 60, len = slotMin * 60;
+            pick = (int)((h >> 12) % (uint)Math.Max(1, rooms - 1));
+            fx = ((h >> 4) % 100) / 100.0;
+            fy = ((h >> 20) % 100) / 100.0;
+            if (wanders) return h % 100 < 85 && into >= 8 && into < len - 8;
+            if (h % 100 >= 45) return false;
+            double start = (h % 1000) / 1000.0 * (len - 120);
+            return into >= start && into < start + 70;
         }
 
         static uint Mix(long a, uint b)
@@ -3074,6 +3251,14 @@ namespace HaemaPlan
         }
 
         // off to some other room, picked at random
+        void Visit(CatMap map, int b, double fx, double fy)
+        {
+            Rect r = map.Rooms[b];
+            var target = new Point(r.X + fx * r.Width, r.Y + r.Height * (0.3 + 0.7 * fy));
+            hops++;
+            SetPath(map.Way(room, b, target), b, Mode.Visit);
+        }
+
         void Stroll(CatMap map)
         {
             int n = map.Rooms.Count, b = room;
@@ -3231,6 +3416,7 @@ namespace HaemaPlan
         static readonly string[] CoffeeBye = { "잘 마셨어요~", "다시 일하러~", "또 얘기해요~" };
         static readonly string[] StudyGo = { "스터디 가요~", "공부하러 가요~", "책 챙겨서~" };
         static readonly string[] StudySit = { "오늘은 어디부터죠?", "시작할까요~", "책 펴요~" };
+        static readonly string[] TreeChat = { "여기 하나 더!", "전구 켜 볼까요?", "조금 더 왼쪽~", "예쁘다~", "줄 엉켰어요 ㅋㅋ", "별은 마지막에!", "리본 어디 있어요?", "사진 찍어요!", "메리 크리스마스~", "오너먼트 주세요", "반짝반짝✨", "내일 마저 해요" };
         static readonly string[] StudyChat = { "음…", "아하!", "여기 중요해요", "다음 장!", "질문 있어요", "필기 중…", "이건 왜 그렇죠?", "오~ 그렇구나", "밑줄 쫙", "한 번 더요" };
         static readonly string[] StudyBye = { "수고하셨어요~", "오늘은 여기까지!", "다음 주에 또~" };
 
@@ -3270,11 +3456,15 @@ namespace HaemaPlan
                     {
                         if (retry <= 0 && !StartBreak(forced ? forcedKind : KindAt(Who, now), map, cat)) retry = 1;
                     }
-                    else if (t >= dur)
+                    else
                     {
-                        // from the desk: a look into another room and back (the one who wanders may go on to one or two more)
-                        if (mode == Mode.Desk || (Wanders ? hops < 3 && rnd.NextDouble() < 0.5 : hops < 2 && rnd.NextDouble() < 0.25)) Stroll(map);
-                        else GoHome(map, Mode.Desk);
+                        // by the clock (the same on every screen): off to another room in the away slots, back home after
+                        int pick;
+                        double fx, fy;
+                        bool away = AwayAt(Who, now, map.Rooms.Count, out pick, out fx, out fy);
+                        int to = map.Rooms.Count > 1 ? (pick >= home ? pick + 1 : pick) : home;
+                        if (away && to != home && (mode == Mode.Desk || room != to) && t > 1) Visit(map, to, fx, fy);
+                        else if (!away && mode == Mode.Visit && t > 1) GoHome(map, Mode.Desk);
                     }
                     break;
                 case Mode.Out:
@@ -3327,13 +3517,15 @@ namespace HaemaPlan
         public CatLayer Cat;        // so that people can find the cat
         public LunchSpot Lunch;     // the table, once the rooms are known
         public bool Active;
-        public bool CoffeeOn = true, StudyOn = true;     // coffee together now and then; the study group in Thursday's lunch hour
+        public bool CoffeeOn = true, StudyOn = true, TreeOn = true;     // coffee together now and then; the study group in Thursday's lunch hour
         int lunchFrom = -1, lunchTo = -1;       // minutes after midnight; -1: nobody eats together
         string lunchRoom = "";
         DateTime lunchForced = DateTime.MinValue;
         int forcedKind = Gather.Meal, tableKind = Gather.Meal;      // what "now, for a look" asked for; what is on the table
         double tableShow, steam, talkIn = 2;
         int lastTalker = -1;
+        long lastBucket = -1;
+        DateTime talkClock = DateTime.Now;
         Random talk = new Random();
 
         public PeopleLayer() { IsHitTestVisible = false; }
@@ -3384,7 +3576,7 @@ namespace HaemaPlan
         {
             if (Lunch == null) return Gather.None;
             if (now < lunchForced) return forcedKind;
-            return Gather.At(now, lunchFrom, lunchTo, CoffeeOn, StudyOn);
+            return Gather.At(now, lunchFrom, lunchTo, CoffeeOn, StudyOn, TreeOn);
         }
 
         // "now", for a look at it
@@ -3407,6 +3599,7 @@ namespace HaemaPlan
             if (on && Lunch != null && Map != null && Map.Valid)
             {
                 tableKind = kind;
+                Lunch.UseTree(kind == Gather.Tree);
                 foreach (PersonSim s in Sims) { s.Meet = kind; s.SitAtLunch(Map); }
                 for (int i = 0; i < Sims.Count; i += 3) Sims[i].Chat();     // a word or two, for the picture
                 tableShow = 1;
@@ -3449,17 +3642,20 @@ namespace HaemaPlan
         // Small talk over coffee, and the odd word at the study group: one at a time, and not the same one twice running.
         void Talk(double dt, int kind)
         {
-            if (kind != Gather.Coffee && kind != Gather.Study) return;
-            if (Sims.Any(x => x.AtTable && x.SayT > 0)) return;       // let them finish
-            talkIn -= dt;
-            if (talkIn > 0) return;
-            List<PersonSim> seated = Sims.Where(x => x.AtTable).ToList();
-            if (seated.Count == 0) return;
-            int pick = talk.Next(seated.Count);
+            if (kind != Gather.Coffee && kind != Gather.Study && kind != Gather.Tree) return;
+            // who speaks and what, by the clock: the same on every screen
+            double period = kind == Gather.Study ? 4 : kind == Gather.Tree ? 3.5 : 3;
+            long bucket = (long)Math.Floor(talkClock.TimeOfDay.TotalSeconds / period) + (talkClock.Year * 372L + talkClock.Month * 31 + talkClock.Day) * 100000;
+            if (bucket == lastBucket) return;
+            lastBucket = bucket;
+            uint h = PersonSim.Hash(bucket);
+            if (kind == Gather.Study && h % 3 != 0) return;         // a quiet room, mostly
+            List<PersonSim> seated = Sims.Where(x => x.AtTable).OrderBy(x => x.Index).ToList();
+            if (seated.Count == 0 || seated.Any(x => x.SayT > 0.6)) return;
+            int pick = (int)(h % (uint)seated.Count);
             if (seated.Count > 1 && seated[pick].Index == lastTalker) pick = (pick + 1) % seated.Count;
-            seated[pick].Chat();
+            seated[pick].Chat((int)(h >> 8));
             lastTalker = seated[pick].Index;
-            talkIn = kind == Gather.Study ? 4 + talk.NextDouble() * 9 : 0.8 + talk.NextDouble() * 3.4;
         }
 
         // One tick of the window's animation clock. Returns true while somebody is walking.
@@ -3477,7 +3673,10 @@ namespace HaemaPlan
                 forceStay = 0;
             }
             bool lunch = kind != Gather.None;
+            if (lunch && Lunch != null && !Sims.Any(x => x.AtLunch && x.Meet != kind)) Lunch.UseTree(kind == Gather.Tree);
             if (lunch) tableKind = kind;
+            LunchSpot.TreeDone = Gather.TreeDone(clock);
+            talkClock = clock;
             Talk(Math.Min(dt, 0.1), kind);
             foreach (PersonSim s in Sims)
             {
@@ -6389,6 +6588,52 @@ namespace HaemaPlan
                     Store.FilePath = keep;
                 }
             });
+            step("same on every screen", delegate
+            {
+                var folkA = new List<Person> { new Person { Name = "가" }, new Person { Name = "나", Habit = "wander" }, new Person { Name = "다" } };
+                var one = new PeopleLayer { Active = true, CoffeeOn = false, TreeOn = false };
+                var two = new PeopleLayer { Active = true, CoffeeOn = false, TreeOn = false };
+                one.SetPeople(folkA, 61); two.SetPeople(folkA, 61);
+                one.SetMap(cat.Map); two.SetMap(cat.Map);
+                one.SetLunch("", ""); two.SetLunch("", "");
+                DateTime start = new DateTime(2026, 12, 14, 10, 0, 0), c1 = start, c2 = start.AddMinutes(7);
+                // the second one starts seven minutes later; then both run side by side for an hour
+                for (int i = 0; i < 7 * 60 * 20; i++) { one.Tick(0.05, false, c1); c1 = c1.AddSeconds(0.05); }
+                double same = 0, all = 0;
+                for (int i = 0; i < 60 * 60 * 20; i++)
+                {
+                    one.Tick(0.05, false, c1); two.Tick(0.05, false, c2);
+                    c1 = c1.AddSeconds(0.05); c2 = c2.AddSeconds(0.05);
+                    if (i > 120 * 20)
+                    {
+                        for (int k = 0; k < folkA.Count; k++)
+                        {
+                            all++;
+                            if (one.Sims[k].RoomNow == two.Sims[k].RoomNow && one.Sims[k].ModeName == two.Sims[k].ModeName) same++;
+                        }
+                    }
+                }
+                log.AppendLine("     two screens started 7 min apart: same room and doing for " + Math.Round(100 * same / all, 1) + "% of the hour");
+                if (same / all < 0.97) throw new Exception("the screens do not agree: " + same / all);
+            });
+            step("tree", delegate
+            {
+                if (Gather.At(new DateTime(2026, 12, 15, 16, 30, 0), -1, -1, true, true) != Gather.Tree) throw new Exception("no tree on the 15th at 16:30");
+                if (Gather.At(new DateTime(2026, 12, 15, 15, 59, 0), -1, -1, false, true) == Gather.Tree || Gather.At(new DateTime(2026, 12, 15, 18, 0, 0), -1, -1, false, true) == Gather.Tree) throw new Exception("tree outside 16-18");
+                if (Gather.At(new DateTime(2026, 12, 26, 16, 30, 0), -1, -1, false, true) == Gather.Tree || Gather.At(new DateTime(2026, 12, 10, 16, 30, 0), -1, -1, false, true) == Gather.Tree) throw new Exception("tree on the wrong day");
+                if (Gather.At(new DateTime(2026, 12, 25, 17, 59, 0), -1, -1, false, true) != Gather.Tree) throw new Exception("no tree on Christmas Day");
+                if (Gather.TreeDone(new DateTime(2026, 12, 11, 16, 0, 0)) >= Gather.TreeDone(new DateTime(2026, 12, 20, 17, 0, 0)) || Gather.TreeDone(new DateTime(2026, 12, 25, 18, 0, 0)) < 0.99) throw new Exception("the tree does not grow");
+                if (people.Sims.Count == 0 || people.Lunch == null) return;
+                foreach (double day in new[] { 12.5, 25.9 })
+                {
+                    LunchSpot.TreeDone = Gather.TreeDone(new DateTime(2026, 12, (int)day, 16, 0, 0).AddHours((day % 1) * 2));
+                    people.ShowLunch(true, Gather.Tree);
+                    if (people.Sims.Any(x => x.Pose != 9)) throw new Exception("not decorating");
+                    UpdateLayout();
+                    SavePng(root, IOPath.Combine(dir, day < 20 ? "tree-first.png" : "tree-done.png"));
+                }
+                people.ShowLunch(false);
+            });
             step("coffee and study", delegate
             {
                 // coffee breaks follow from the date: two a day, four on Wednesdays and Thursdays, within office hours and well apart
@@ -6538,7 +6783,7 @@ namespace HaemaPlan
                 }
                 {
                     var folk2 = new List<Person> { new Person { Name = "가" }, new Person { Name = "나", Hair = "bob" }, new Person { Name = "다", Hair = "long" } };
-                    var lay = new PeopleLayer { Active = true, CoffeeOn = false };      // (a real coffee break right after would keep them there)
+                    var lay = new PeopleLayer { Active = true, CoffeeOn = false, TreeOn = false };      // (a real coffee break or the tree right after would keep them there)
                     lay.SetPeople(folk2, 61);
                     lay.SetMap(cat.Map);
                     lay.SetLunch("", "");
@@ -6661,6 +6906,7 @@ namespace HaemaPlan
                 {
                     Updater.Share = IOPath.Combine(dir, "업데이트 폴더");
                     Directory.CreateDirectory(Updater.Share);
+                    foreach (string old in Directory.GetFiles(Updater.Share)) File.Delete(old);
                     if (Updater.FromShare() != null) throw new Exception("empty folder offered an update");
                     Version newer = new Version(Updater.Current.Major, Updater.Current.Minor, Updater.Current.Build + 1, 0);
                     File.WriteAllText(IOPath.Combine(Updater.Share, "version.txt"), Updater.Text(newer) + "\nabc\n폴더에서\n");
@@ -7270,6 +7516,9 @@ namespace HaemaPlan
             MenuItem studyNow = MI("지금 스터디해 보기 (5분)", delegate { people.Force(Gather.Study, 5); SetStatus("다 같이 책을 들고 모여요  ·  다 앉고 5분 뒤에 자리로 돌아가요"); });
             studyNow.IsEnabled = Plan.People.Count > 0;
             ppl.Items.Add(studyNow);
+            MenuItem treeNow = MI("지금 트리 꾸미기 (5분)  ·  12/11~12/25 매일 16~18시", delegate { people.Force(Gather.Tree, 5); SetStatus("다 같이 모여서 크리스마스 트리를 꾸며요"); });
+            treeNow.IsEnabled = Plan.People.Count > 0;
+            ppl.Items.Add(treeNow);
             string coffeeToday = Gather.CoffeeText(DateTime.Now, hasLunch ? lunchA : -1, hasLunch ? lunchB : -1);
             MenuItem coffee = MI("가끔 모여서 커피타임 (수·목에는 더 자주)" + (Plan.Coffee && coffeeToday.Length > 0 ? "  ·  오늘 " + coffeeToday : ""), delegate
             {
@@ -8040,6 +8289,7 @@ namespace HaemaPlan
                 else if (args[i] == "--lunch") ShotKind = Gather.Meal;
                 else if (args[i] == "--coffee") ShotKind = Gather.Coffee;
                 else if (args[i] == "--study") ShotKind = Gather.Study;
+                else if (args[i] == "--tree") ShotKind = Gather.Tree;
                 else if (args[i] == "--probe" && i + 1 < args.Length) ProbePath = args[++i];
                 else if (args[i] == "--plan" && i + 1 < args.Length) { PlanArg = IOPath.GetFullPath(args[++i]); Store.FilePath = PlanArg; }
                 else if (args[i] == "--quiet") Quiet = true;
