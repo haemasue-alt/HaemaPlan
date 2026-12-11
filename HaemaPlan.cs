@@ -2307,13 +2307,85 @@ namespace HaemaPlan
             }
             if (!string.IsNullOrEmpty(say))
             {
-                FormattedText ft = Ui.Text(say, Ui.Head, 10.5, FontWeights.Bold, Ui.B(Ui.Ink));
-                double bw = Math.Round(ft.Width + 14);
-                var box = new Rect(12 + bw > roomRight - 4 ? -12 - bw : 12, tagAbove ? -64 : -42, bw, Math.Round(ft.Height + 8));
-                dc.DrawRoundedRectangle(note ? NoteBack : Brushes.White, note ? NoteEdge : TagEdge, box, 9, 9);
-                dc.DrawText(ft, new Point(box.X + 7, box.Y + 4));
+                if (Collect != null) Collect.Add(new Bubble { At = pos, Text = say, Note = note, Above = tagAbove, RoomRight = roomRight });       // placed later, clear of the others
+                else DrawBubble(dc, pos, Place(pos, say, tagAbove, roomRight, 0, false), say, note, false);
             }
             dc.Pop();
+        }
+
+        // Speech bubbles are gathered while the people are drawn, then laid out so that none covers another.
+        public class Bubble { public Point At; public string Text; public bool Note, Above; public double RoomRight; }
+        public static List<Bubble> Collect;
+
+        static FormattedText BubbleText(string say) { return Ui.Text(say, Ui.Head, 10.5, FontWeights.Bold, Ui.B(Ui.Ink)); }
+
+        // where a bubble goes, relative to the person: to the right of the head (left near the right edge), lifted by
+        // 'up' rows, or on the other side
+        static Rect Place(Point at, string say, bool above, double roomRight, int up, bool otherSide)
+        {
+            FormattedText ft = BubbleText(say);
+            double bw = Math.Round(ft.Width + 14), bh = Math.Round(ft.Height + 8);
+            bool left = 12 + bw > roomRight - 4;
+            if (otherSide) left = !left;
+            return new Rect(left ? -12 - bw : 12, (above ? -64 : -42) - up * (bh + 3), bw, bh);
+        }
+
+        static void DrawBubble(DrawingContext dc, Point at, Rect box, string say, bool note, bool leader)
+        {
+            FormattedText ft = BubbleText(say);
+            if (leader) dc.DrawLine(TagEdge, new Point(0, -14), new Point(box.X < 0 ? box.Right - 8 : box.X + 8, box.Bottom));
+            dc.DrawRoundedRectangle(note ? NoteBack : Brushes.White, note ? NoteEdge : TagEdge, box, 9, 9);
+            dc.DrawText(ft, new Point(box.X + 7, box.Y + 4));
+        }
+
+        public static void DrawBubbles(DrawingContext dc, List<Bubble> all, double width)
+        {
+            var taken = new List<Rect>();
+            // from the top of the screen down, so the ones above keep their place
+            foreach (Bubble b in all.OrderBy(x => x.At.Y))
+            {
+                Rect pick = Rect.Empty;
+                bool moved = false;
+                for (int pass = 0; pass < 2 && pick.IsEmpty; pass++)
+                    for (int up = 0; up < 5 && pick.IsEmpty; up++)
+                    {
+                        Rect r = Place(b.At, b.Text, b.Above, b.RoomRight, up, pass == 1);
+                        var abs = new Rect(b.At.X + r.X, b.At.Y + r.Y, r.Width, r.Height);
+                        if (abs.Left < 0 || abs.Right > width) continue;
+                        Rect grown = abs; grown.Inflate(2, 2);
+                        if (taken.Any(t => t.IntersectsWith(grown))) continue;
+                        pick = r; moved = up > 0 || pass == 1;
+                        taken.Add(abs);
+                    }
+                if (pick.IsEmpty) { pick = Place(b.At, b.Text, b.Above, b.RoomRight, 0, false); taken.Add(new Rect(b.At.X + pick.X, b.At.Y + pick.Y, pick.Width, pick.Height)); }
+                dc.PushTransform(new TranslateTransform(b.At.X, b.At.Y));
+                DrawBubble(dc, b.At, pick, b.Text, b.Note, moved);
+                dc.Pop();
+            }
+        }
+
+        // for the self-test: the boxes the layout gives, in screen coordinates
+        public static List<Rect> Layout(List<Bubble> all, double width)
+        {
+            var dv = new DrawingVisual();
+            var got = new List<Rect>();
+            var taken = new List<Rect>();
+            foreach (Bubble b in all.OrderBy(x => x.At.Y))
+            {
+                Rect pick = Rect.Empty;
+                for (int pass = 0; pass < 2 && pick.IsEmpty; pass++)
+                    for (int up = 0; up < 5 && pick.IsEmpty; up++)
+                    {
+                        Rect r = Place(b.At, b.Text, b.Above, b.RoomRight, up, pass == 1);
+                        var abs = new Rect(b.At.X + r.X, b.At.Y + r.Y, r.Width, r.Height);
+                        if (abs.Left < 0 || abs.Right > width) continue;
+                        Rect grown = abs; grown.Inflate(2, 2);
+                        if (taken.Any(t => t.IntersectsWith(grown))) continue;
+                        pick = abs; taken.Add(abs);
+                    }
+                got.Add(pick);
+            }
+            return got;
         }
 
         // two people out for a smoke together, as they stand outside, for checking the drawing
@@ -2749,6 +2821,7 @@ namespace HaemaPlan
         public bool InHall;
         public int HallLane = -1;
         public Point HallAt;
+        public readonly List<int> Side = new List<int>();     // in the corridor: which side of the tree each one comes from (-1 left, 1 right)
         public Point TreeCenter { get { return InHall ? HallAt : Center; } }
         public double TreeRadius { get { return InHall ? 25 : TreeR; } }
         public void UseTree(bool tree)
@@ -2767,9 +2840,11 @@ namespace HaemaPlan
             if (InHall)
             {
                 // in the corridor: on both sides of the tree, turned to it
+                int[] count = new int[2];
                 for (int i = 0; i < n; i++)
                 {
-                    int side = i % 2 == 0 ? -1 : 1, k = i / 2;
+                    // on the side their own door is on, so nobody has to get past the tree
+                    int side = i < Side.Count ? Side[i] : (i % 2 == 0 ? -1 : 1), k = count[side < 0 ? 0 : 1]++;
                     ringSeats.Add(new Point(c.X + side * (TreeRadius + 20 + 44 * k), c.Y + (k % 2 == 0 ? -4 : 5)));
                     ringFacing.Add(side < 0 ? 0 : Math.PI);
                 }
@@ -2866,6 +2941,12 @@ namespace HaemaPlan
             spot.Table = new Rect(Math.Round(cx - len / 2), Math.Round(cy - Depth / 2), len, Depth);
             for (int k = 0; k < map.LaneY.Count && map.Lobby < 0; k++)
                 if (map.LaneHall[k]) { spot.InHall = true; spot.HallLane = k; spot.HallAt = new Point(Math.Round(map.Plan.Left + map.Plan.Width / 2), map.LaneY[k]); break; }
+            if (spot.InHall)
+                foreach (PersonSim sim in sims)
+                {
+                    int h = PersonSim.HomeRoom(sim.Who, sim.Index, map);
+                    spot.Side.Add(map.DoorIn[h].X < spot.HallAt.X ? -1 : 1);
+                }
             for (int i = 0; i < n; i++)
             {
                 bool up = i % 2 == 0;       // the upper side of the table
@@ -2884,11 +2965,18 @@ namespace HaemaPlan
             if (TreeMode && InHall) { way.Add(s); return way; }
             if (TreeMode)
             {
-                // round the outside of the ring to one's own place
-                Point c = Center;
-                Vector v = s - c;
-                if (v.Length > 0.1) v.Normalize();
-                way.Add(new Point(Store.Clamp(c.X + v.X * (TreeR + 52), Bounds.Left, Bounds.Right), Store.Clamp(c.Y + v.Y * (TreeR + 52), Bounds.Top, Bounds.Bottom)));
+                // round the tree, never across it: along a circle outside the ring to one's own place, then in
+                Point c = TreeCenter;
+                double r = TreeRadius + 50, a0 = Math.Atan2(from.Y - c.Y, from.X - c.X), a1 = Math.Atan2(s.Y - c.Y, s.X - c.X);
+                double turn = a1 - a0;
+                while (turn > Math.PI) turn -= 2 * Math.PI;
+                while (turn < -Math.PI) turn += 2 * Math.PI;
+                int steps = Math.Max(1, (int)Math.Ceiling(Math.Abs(turn) / (Math.PI / 8)));
+                for (int i = 0; i <= steps; i++)
+                {
+                    double a = a0 + turn * i / steps;
+                    way.Add(new Point(Store.Clamp(c.X + r * Math.Cos(a), Bounds.Left - 6, Bounds.Right + 6), Store.Clamp(c.Y + r * Math.Sin(a), Bounds.Top - 6, Bounds.Bottom + 6)));
+                }
                 way.Add(s);
                 return way;
             }
@@ -4033,6 +4121,8 @@ namespace HaemaPlan
             foreach (PersonSim s in Sims) s.Settle(Map);
             foreach (PersonSim s in Sims) DrawDesk(dc, s.Desk(Map), s.Index);
             if (Lunch != null) Lunch.Draw(dc, tableShow, steam, tableKind);
+            var bubbles = new List<PersonArt.Bubble>();
+            PersonArt.Collect = bubbles;
             foreach (PersonSim s in Sims.OrderBy(x => x.Pos.Y))
             {
                 string note = null;
@@ -4041,6 +4131,8 @@ namespace HaemaPlan
                     s.Pose == 8 && s.Index % 3 == 1 ? "type" : s.Doing, s.Pose >= 6 && s.Heading > 0, note != null, ActualWidth - s.Pos.X);        // at the study group every third place has a laptop
             }
             DrawVisit(dc);
+            PersonArt.Collect = null;
+            PersonArt.DrawBubbles(dc, bubbles, ActualWidth);
         }
 
         static readonly Brush DeskTop = Ui.B(Ui.C(0xE9D3B4)), DeskShade = Ui.B(Color.FromArgb(30, 60, 40, 20)), Screen = Ui.B(Ui.C(0x3A3F4B)), ScreenGlow = Ui.B(Ui.C(0x9CC3E6)),
@@ -7030,6 +7122,15 @@ namespace HaemaPlan
                 log.AppendLine("     two screens started 7 min apart: same room and doing for " + Math.Round(100 * same / all, 1) + "% of the hour");
                 if (same / all < 0.97) throw new Exception("the screens do not agree: " + same / all);
             });
+            step("bubbles", delegate
+            {
+                var many = new List<PersonArt.Bubble>();
+                for (int i = 0; i < 4; i++) many.Add(new PersonArt.Bubble { At = new Point(300 + 20 * i, 300 + 6 * i), Text = "한마디 " + i + " 오늘 저녁 뭐 먹지", RoomRight = 900 });
+                List<Rect> boxes = PersonArt.Layout(many, 1200);
+                for (int i = 0; i < boxes.Count; i++)
+                    for (int k = i + 1; k < boxes.Count; k++)
+                        if (boxes[i].IsEmpty || boxes[k].IsEmpty || boxes[i].IntersectsWith(boxes[k])) throw new Exception("bubbles " + i + " and " + k + " overlap");
+            });
             step("visitor", delegate
             {
                 var folkV = new List<Person> { new Person { Name = "가" }, new Person { Name = "아빠", Room = cat.Map.Names[cat.Map.RealRooms - 1] } };
@@ -7091,6 +7192,33 @@ namespace HaemaPlan
                 log.AppendLine("     tree today " + Gather.TreeText(DateTime.Today) + ", on the 24th " + Gather.TreeText(new DateTime(2026, 12, 24)));
                 if (Gather.TreeDone(new DateTime(2026, 12, 11, 16, 0, 0)) >= Gather.TreeDone(new DateTime(2026, 12, 20, 17, 0, 0)) || Gather.TreeDone(new DateTime(2026, 12, 25, 18, 0, 0)) < 0.99) throw new Exception("the tree does not grow");
                 if (people.Sims.Count == 0 || people.Lunch == null) return;
+                {
+                    var spot = people.Lunch;
+                    spot.UseTree(true);
+                    Point c = spot.TreeCenter;
+                    if (spot.InHall)
+                        for (int i = 0; i < spot.Seats.Count; i++)
+                        {
+                            int h = PersonSim.HomeRoom(people.Sims[i].Who, people.Sims[i].Index, cat.Map);
+                            if ((cat.Map.DoorIn[h].X < c.X) != (spot.Seats[i].X < c.X)) throw new Exception("place " + i + " is across the tree from their door");
+                        }
+                    for (int i = 0; i < spot.Seats.Count && !spot.InHall; i++)
+                        foreach (Point from in new[] { new Point(c.X, c.Y - 200), new Point(c.X + 200, c.Y + 30), new Point(c.X - 160, c.Y + 120), new Point(c.X, c.Y + 220) })
+                        {
+                            List<Point> way = spot.Approach(from, i);
+                            Point prev = from;
+                            foreach (Point q in way)
+                            {
+                                // the closest the step comes to the middle of the tree
+                                Vector d = q - prev, w = c - prev;
+                                double t = d.LengthSquared < 1e-6 ? 0 : Store.Clamp((w.X * d.X + w.Y * d.Y) / d.LengthSquared, 0, 1);
+                                double near = (prev + d * t - c).Length;
+                                if (near < spot.TreeRadius + 4) throw new Exception("walks across the tree to place " + i);
+                                prev = q;
+                            }
+                        }
+                    spot.UseTree(false);
+                }
                 foreach (double day in new[] { 12.5, 25.9 })
                 {
                     LunchSpot.TreeDone = Gather.TreeDone(new DateTime(2026, 12, (int)day, 16, 0, 0).AddHours((day % 1) * 2));
