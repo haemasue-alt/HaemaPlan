@@ -65,6 +65,7 @@ namespace HaemaPlan
         public bool Pinned, Maximized, Hidden, Cat = true, AutoUpdate = true;     // Hidden: put away in the notification area
         public double Opacity = 1.0;
         public bool Background = true, AutoStart;
+        public string Visitor = "", VisitTo = "";       // once a day a little visitor drops in on one of the people (a kiss on the cheek, then off again)
         public string Lunch = "", LunchRoom = "";       // "11:30-12:00": everybody eats together then; the room is chosen when empty
         public string Me = "";                          // the character that is me: notes can only be left on that one
         public bool MeAsked;                            // asked once at the start already
@@ -133,6 +134,8 @@ namespace HaemaPlan
             p.Background = B(root, "background", true);
             p.AutoStart = B(root, "autoStart", false);
             p.Lunch = S(root, "lunch", "").Trim();
+            p.Visitor = S(root, "visitor", "").Trim();
+            p.VisitTo = S(root, "visitTo", "").Trim();
             p.LunchRoom = S(root, "lunchRoom", "").Trim();
             p.Coffee = B(root, "coffeeTime", true);
             p.NoteShare = S(root, "noteShare", "").Trim();
@@ -247,6 +250,8 @@ namespace HaemaPlan
             sb.Append("  \"autoStart\": ").Append(p.AutoStart ? "true" : "false").Append(",\n");
             sb.Append("  \"lunch\": ").Append(Q(p.Lunch)).Append(",\n");
             sb.Append("  \"lunchRoom\": ").Append(Q(p.LunchRoom)).Append(",\n");
+            sb.Append("  \"visitor\": ").Append(Q(p.Visitor)).Append(",\n");
+            sb.Append("  \"visitTo\": ").Append(Q(p.VisitTo)).Append(",\n");
             sb.Append("  \"me\": ").Append(Q(p.Me)).Append(",\n");
             sb.Append("  \"meAsked\": ").Append(p.MeAsked ? "true" : "false").Append(",\n");
             sb.Append("  \"mono\": ").Append(p.Mono ? "true" : "false").Append(",\n");
@@ -728,6 +733,7 @@ namespace HaemaPlan
         public int DoorSide;                 // 0 none, 1 top, 2 bottom
         public bool DropHot;
         public bool DecorClear = true;       // false while tiles cover the furniture corner
+        public bool DoorInLobby;             // the lobby is in front of the door: the room opens into the lobby instead
         public const double DoorW = 26;
 
         double DoorX(double w) { return Math.Round(w - TR - 34 - DoorW); }
@@ -789,7 +795,7 @@ namespace HaemaPlan
                 dc.DrawRectangle(wall, null, new Rect(dx + DoorW, 0, w - dx - DoorW, TT));
             }
             else dc.DrawRectangle(wall, null, new Rect(0, 0, w, TT));
-            if (DoorSide == 2)
+            if (DoorSide == 2 && !DoorInLobby)
             {
                 dc.DrawRectangle(wall, null, new Rect(0, h - TB, dx, TB));
                 dc.DrawRectangle(wall, null, new Rect(dx + DoorW, h - TB, w - dx - DoorW, TB));
@@ -806,7 +812,7 @@ namespace HaemaPlan
 
             // door: leaf + swing drawn outward (into the hall)
             Pen leaf = Ui.P(Ui.Wall, 2), swing = Ui.P(Ui.A(Ui.Wall, 110), 1);
-            if (DoorSide == 2)
+            if (DoorSide == 2 && !DoorInLobby)
             {
                 double hx = dx + DoorW;
                 dc.DrawLine(leaf, new Point(hx - 1, h), new Point(hx - 1, h + DoorW));
@@ -889,6 +895,7 @@ namespace HaemaPlan
     class LobbyView : FrameworkElement
     {
         public double HallH = 56, Reach = 150;
+        public List<double> Doors = new List<double>();        // left edges (this element's x) of the rooms' doors in the top wall
         public double Width2 { get { return Math.Min(ActualWidth - 160, Math.Max(300, ActualWidth * 0.22)); } }
         // the floor, in this element's coordinates (the element covers the first row of rooms and the corridor under it)
         public Rect Area
@@ -927,11 +934,23 @@ namespace HaemaPlan
             for (double x = a.X + 24.5; x < a.Right; x += 24) dc.DrawLine(tile, new Point(x, a.Y + T), new Point(x, a.Bottom + T));
             var rug = new Rect(a.X + 26, a.Y + 14, a.Width - 74, a.Height - 22);
             if (rug.Width > 20 && rug.Height > 20) dc.DrawRoundedRectangle(Ui.B(Tone.Look(Ui.C(0xE9D2B4))), Ui.P(Tone.Look(Ui.C(0xD6B993)), 1), rug, 16, 16);
-            dc.DrawRectangle(wall, null, new Rect(a.X - T, a.Y - T, a.Width + 2 * T, T));       // walls round the three sides
+            // the top wall, with a door for each room above that opens into the lobby (the leaf swings into it)
+            double dw = RoomChrome.DoorW, wx = a.X - T;
+            Pen leaf = Ui.P(Ui.Wall, 2), swing = Ui.P(Ui.A(Ui.Wall, 110), 1);
+            foreach (double d in Doors.OrderBy(x => x))
+            {
+                if (d > wx) dc.DrawRectangle(wall, null, new Rect(wx, a.Y - T, d - wx, T));
+                dc.DrawLine(leaf, new Point(d + 1, a.Y), new Point(d + 1, a.Y + dw));
+                Ui.Arc(dc, swing, new Point(d + 1, a.Y + dw), new Point(d + dw, a.Y), dw, false);
+                wx = d + dw;
+            }
+            if (a.Right + T > wx) dc.DrawRectangle(wall, null, new Rect(wx, a.Y - T, a.Right + T - wx, T));
             dc.DrawRectangle(wall, null, new Rect(a.X - T, a.Y - T, T, a.Height + 2 * T));
             dc.DrawRectangle(wall, null, new Rect(a.Right, a.Y - T, T, a.Height + 2 * T));
             var lt = Ui.Text("탕비실 · 로비", Ui.Head, 11, FontWeights.Bold, Ui.B(Tone.Look(Ui.C(0xB08C62))));
-            dc.DrawText(lt, new Point(a.X + 10, a.Y + 6));
+            double lx = a.X + 10;
+            foreach (double d in Doors.OrderBy(x => x)) if (d < lx + lt.Width + 4 && d + dw + 4 > lx) lx = d + dw + 8;     // clear of a door's swing
+            dc.DrawText(lt, new Point(lx, a.Y + 6));
             Plant(dc, new Point(a.X + 16, a.Bottom - 14));
             // the pantry counter standing at the right end: the fridge, the coffee machine, the water and a sink
             var counter = new Rect(a.Right - 26, a.Y + 6, 20, Math.Min(86, a.Height - 12));
@@ -3357,6 +3376,7 @@ namespace HaemaPlan
         // side by side in a row outside the top wall, turned to each other in pairs
         Point OutSpot(CatMap map) { Point o = map.SmokeSpot; return new Point(o.X - OutGap * 0.6 * OutRank, o.Y); }
         void Speak(string text) { Say = text; SayT = 2.6; }
+        public void SayNow(string text, double seconds) { Say = text; SayT = seconds; }
         bool Wanders { get { return Who.Habit == "wander"; } }
         // mostly at work: those with a desk get up every five to twelve minutes, even the one who likes to wander sits a while
         double DeskTime() { return Wanders ? 40 + rnd.NextDouble() * 80 : 300 + rnd.NextDouble() * 420; }
@@ -3857,8 +3877,154 @@ namespace HaemaPlan
                 moving = true;
             }
             steam += d;
+            if (StepVisit(d, clock)) moving = true;
             if (moving || slowFrame) InvalidateVisual();
             return moving;
+        }
+
+        // ------------------------------------------------ the little visitor
+        // Once a day, at a time that follows from the date (the same on every screen), the visitor comes in at the
+        // entrance, goes to the one she visits, kisses them on the cheek and goes out again.
+        public string Visitor = "", VisitTo = "";
+        int visitPhase;                 // 0 away, 1 walking in, 2 kiss, 3 walking out
+        Point visitPos;
+        double visitHeading, visitGait, visitT, visitAnim;
+        List<Point> visitPath = new List<Point>();
+        DateTime visitDone = DateTime.MinValue, visitForced = DateTime.MinValue;
+        string visitSay;
+        double visitSayT;
+        public bool Visiting { get { return visitPhase != 0; } }
+        public int VisitPhase { get { return visitPhase; } }
+
+        // a quiet moment of the working day: not at lunch, coffee or the tree
+        public int VisitMinute(DateTime day)
+        {
+            var rnd = new Random(day.Year * 372 + day.Month * 31 + day.Day + 4243);
+            int pick = 14 * 60;
+            for (int i = 0; i < 60; i++)
+            {
+                pick = 10 * 60 + rnd.Next(7 * 60 + 30);
+                DateTime at = day.Date.AddMinutes(pick);
+                bool clash = false;
+                for (int k = -15; k <= 20 && !clash; k += 5) clash = Gather.At(at.AddMinutes(k), lunchFrom, lunchTo, true, true, true) != Gather.None;
+                if (!clash) break;
+            }
+            return pick;
+        }
+
+        public void ForceVisit() { visitForced = DateTime.Now; }
+
+        PersonSim VisitTarget()
+        {
+            string to = (VisitTo ?? "").Trim();
+            return to.Length == 0 ? null : Sims.FirstOrDefault(x => string.Equals((x.Who.Name ?? "").Trim(), to, StringComparison.OrdinalIgnoreCase));
+        }
+
+        bool StepVisit(double dt, DateTime clock)
+        {
+            if (Map == null || !Map.Valid || (Visitor ?? "").Trim().Length == 0) { visitPhase = 0; return false; }
+            PersonSim target = VisitTarget();
+            if (target == null) { visitPhase = 0; return false; }
+            if (visitSayT > 0) visitSayT -= dt;
+            visitAnim += dt;
+            if (visitPhase == 0)
+            {
+                bool forced = visitForced != DateTime.MinValue;
+                double m = clock.TimeOfDay.TotalMinutes, at = VisitMinute(clock);
+                if (!forced && (visitDone.Date == clock.Date || m < at || m > at + 3)) return false;
+                visitForced = DateTime.MinValue;
+                visitDone = clock;
+                visitPos = Map.Outside;
+                visitPath = Map.WayOut(target.RoomNow, Map.Outside);
+                visitPath.Reverse();
+                visitPath.RemoveAt(0);
+                visitPhase = 1;
+                Say("다솜이 왔다~", 2.4);
+                return true;
+            }
+            if (visitPhase == 1)
+            {
+                // the last stretch: straight to them, wherever they are in the room
+                if (visitPath.Count == 0)
+                {
+                    // beside them (above them on the screen), turned to their cheek
+                    Point spot = new Point(target.Pos.X + 2, target.Pos.Y - 24 * Scale);
+                    if (spot.Y < Map.Plan.Top + 10) spot = new Point(target.Pos.X + 2, target.Pos.Y + 24 * Scale);
+                    Vector to = spot - visitPos;
+                    if (to.Length < 3)
+                    {
+                        visitPhase = 2; visitT = 0;
+                        Vector face = target.Pos - visitPos;
+                        visitHeading = Math.Atan2(face.Y, face.X);
+                        Say("쪽♥", 3);
+                        target.SayNow("다솜아~♥", 3);
+                        return true;
+                    }
+                    Walk(spot, dt);
+                    return true;
+                }
+                if ((visitPath[0] - visitPos).Length < 2.5) { visitPath.RemoveAt(0); return true; }
+                Walk(visitPath[0], dt);
+                return true;
+            }
+            if (visitPhase == 2)
+            {
+                visitT += dt;
+                if (visitT > 3.6)
+                {
+                    visitPhase = 3;
+                    visitPath = Map.WayOut(target.RoomNow, Map.Outside);
+                    Say("안녕~", 2);
+                }
+                return true;
+            }
+            // out again
+            if (visitPath.Count == 0) { visitPhase = 0; return true; }
+            if ((visitPath[0] - visitPos).Length < 2.5) { visitPath.RemoveAt(0); return true; }
+            Walk(visitPath[0], dt);
+            return true;
+        }
+
+        void Say(string text, double seconds) { visitSay = text; visitSayT = seconds; }
+
+        void Walk(Point to, double dt)
+        {
+            Vector d = to - visitPos;
+            double dist = d.Length, step = Math.Min(62 * dt, dist);       // a child hurries
+            if (dist < 0.01) return;
+            visitHeading = Math.Atan2(d.Y, d.X);
+            visitPos = new Point(visitPos.X + d.X / dist * step, visitPos.Y + d.Y / dist * step);
+            visitGait += step * 0.3;
+        }
+
+        static readonly Brush HeartRed = Ui.B(Ui.C(0xF0506E));
+        static void Heart(DrawingContext dc, Point c, double r)
+        {
+            var g = new StreamGeometry();
+            using (StreamGeometryContext ctx = g.Open())
+            {
+                ctx.BeginFigure(new Point(c.X, c.Y + r), true, true);
+                ctx.BezierTo(new Point(c.X - r * 1.6, c.Y - r * 0.2), new Point(c.X - r * 0.8, c.Y - r * 1.5), new Point(c.X, c.Y - r * 0.5), true, true);
+                ctx.BezierTo(new Point(c.X + r * 0.8, c.Y - r * 1.5), new Point(c.X + r * 1.6, c.Y - r * 0.2), new Point(c.X, c.Y + r), true, true);
+            }
+            g.Freeze();
+            dc.DrawGeometry(HeartRed, null, g);
+        }
+
+        void DrawVisit(DrawingContext dc)
+        {
+            if (visitPhase == 0) return;
+            var kid = new Person { Name = Visitor, Hair = "bob", Outfit = "shirt", Color = "분홍" };
+            PersonArt.Draw(dc, visitPos, visitHeading, kid, visitPhase == 2 ? 2 : 0, visitGait, visitAnim, Scale * 0.72, visitSayT > 0 ? visitSay : null, "", visitPhase == 2, false, ActualWidth - visitPos.X);
+            if (visitPhase == 2)
+            {
+                // hearts float up from the kiss
+                for (int i = 0; i < 3; i++)
+                {
+                    double t = (visitT * 0.8 + i / 3.0) % 1;
+                    Heart(dc, new Point(visitPos.X + 6 * Math.Cos(visitHeading) + 5 * Math.Sin(visitT * 3 + i * 2), visitPos.Y - 12 - 30 * t), 4 + 2 * (1 - t));
+                }
+            }
         }
 
         protected override void OnRender(DrawingContext dc)
@@ -3874,6 +4040,7 @@ namespace HaemaPlan
                 PersonArt.Draw(dc, s.Pos, s.Heading, s.Who, s.Pose, s.Gait, s.Anim + s.Index * 1.3, Scale, s.SayT > 0 ? s.Say : note,
                     s.Pose == 8 && s.Index % 3 == 1 ? "type" : s.Doing, s.Pose >= 6 && s.Heading > 0, note != null, ActualWidth - s.Pos.X);        // at the study group every third place has a laptop
             }
+            DrawVisit(dc);
         }
 
         static readonly Brush DeskTop = Ui.B(Ui.C(0xE9D3B4)), DeskShade = Ui.B(Color.FromArgb(30, 60, 40, 20)), Screen = Ui.B(Ui.C(0x3A3F4B)), ScreenGlow = Ui.B(Ui.C(0x9CC3E6)),
@@ -5310,6 +5477,7 @@ namespace HaemaPlan
         List<Grid> rowGrids = new List<Grid>();
         List<HallView> hallViews = new List<HallView>();
         LobbyView lobbyView;
+        readonly Dictionary<RoomView, Point> lobbyDoors = new Dictionary<RoomView, Point>();      // rooms whose door is in the lobby's wall: the middle of that door (cat coordinates)
         string snapshotPath, loadError;
         bool firstRun, calmStart = App.Quiet;
         WindowState shown = WindowState.Normal;     // maximized or not, remembered while the window is minimized
@@ -5632,6 +5800,7 @@ namespace HaemaPlan
             }
             // the lobby, when there is a corridor: over the first row of rooms and the corridor below it
             lobbyView = null;
+            lobbyDoors.Clear();
             if (n > 1)
             {
                 lobbyView = new LobbyView { HallH = HallH };
@@ -5767,6 +5936,8 @@ namespace HaemaPlan
             people.CoffeeOn = Plan.Coffee;
             people.StudyOn = Plan.Study;
             people.SetLunch(Plan.Lunch, Plan.LunchRoom);
+            people.Visitor = Plan.Visitor;
+            people.VisitTo = Plan.VisitTo;
             people.SetPeople(Plan.People, snapshotPath != null ? 21 : -1);
             people.Active = Plan.People.Count > 0 && snapshotPath == null;
         }
@@ -5871,6 +6042,28 @@ namespace HaemaPlan
                 reach = Store.Clamp(reach, 64, 170);
                 if (Math.Abs(reach - lobbyView.Reach) > 0.5) { lobbyView.Reach = reach; lobbyView.InvalidateVisual(); }
                 lobbyView.Visibility = fits ? Visibility.Visible : Visibility.Hidden;       // hidden keeps its size, so it comes back when the window grows
+                var doors = new List<double>();
+                Rect la = lobbyView.Area;
+                foreach (RoomView rv in roomViews)
+                {
+                    bool move = false;
+                    if (fits && rv.Row == Plan.Rows[0] && rv.Chrome.DoorSide == 2)
+                    {
+                        double x0 = rv.TranslatePoint(new Point(0, 0), lobbyView).X, dc0 = x0 + rv.Chrome.DoorCenter(rv.ActualWidth);
+                        double left = Math.Max(la.Left, x0 + rv.Chrome.TL), right = Math.Min(la.Right, x0 + rv.ActualWidth - rv.Chrome.TR);
+                        // its own door would be under the lobby or right against its wall: it opens into the lobby instead
+                        if (dc0 > la.Left - RoomChrome.DoorW - 8 && dc0 < la.Right + RoomChrome.DoorW + 8 && right - left >= RoomChrome.DoorW + 24)
+                        {
+                            move = true;
+                            double d = Math.Round(left + 12);
+                            doors.Add(d);
+                            lobbyDoors[rv] = lobbyView.TranslatePoint(new Point(d + RoomChrome.DoorW / 2, la.Y), cat);
+                        }
+                    }
+                    if (!move) lobbyDoors.Remove(rv);
+                    if (rv.Chrome.DoorInLobby != move) { rv.Chrome.DoorInLobby = move; rv.Chrome.InvalidateVisual(); }
+                }
+                if (!doors.SequenceEqual(lobbyView.Doors)) { lobbyView.Doors = doors; lobbyView.InvalidateVisual(); }
                 if (fits)
                 {
                     Rect a = lobbyView.Area;
@@ -5897,7 +6090,13 @@ namespace HaemaPlan
                 m.Floor.Add(rp.Y + rv.TilesBottom);
                 double dx = rp.X + ch.DoorCenter(w);
                 int r = Plan.Rows.IndexOf(rv.Row);
-                if (ch.DoorSide == 2)
+                Point ld;
+                if (ch.DoorSide == 2 && ch.DoorInLobby && lobbyDoors.TryGetValue(rv, out ld))
+                {
+                    m.DoorIn.Add(new Point(ld.X, ld.Y - 16));      // just inside the room, above the lobby
+                    m.Lane.Add(r + 1 < n ? r / 2 : halls);
+                }
+                else if (ch.DoorSide == 2)
                 {
                     m.DoorIn.Add(new Point(dx, rp.Y + h - ch.TB - 12));
                     m.Lane.Add(r + 1 < n ? r / 2 : halls);
@@ -5962,7 +6161,7 @@ namespace HaemaPlan
             if (p == null || p.Rows.Count == 0)
             {
                 Plan d = Store.Default();
-                if (p != null) { d.Title = p.Title; d.Left = p.Left; d.Top = p.Top; d.Width = p.Width; d.Height = p.Height; d.Pinned = p.Pinned; d.Maximized = p.Maximized; d.Cat = p.Cat; d.Opacity = p.Opacity; d.AutoUpdate = p.AutoUpdate; d.Background = p.Background; d.AutoStart = p.AutoStart; d.People = p.People; d.Todo = p.Todo; d.TodoShown = p.TodoShown; d.Lunch = p.Lunch; d.LunchRoom = p.LunchRoom; d.Coffee = p.Coffee; d.Study = p.Study; d.NoteShare = p.NoteShare; d.NoteKey = p.NoteKey; d.UpdateShare = p.UpdateShare; d.Mono = p.Mono; d.Me = p.Me; d.MeAsked = p.MeAsked; }
+                if (p != null) { d.Title = p.Title; d.Left = p.Left; d.Top = p.Top; d.Width = p.Width; d.Height = p.Height; d.Pinned = p.Pinned; d.Maximized = p.Maximized; d.Cat = p.Cat; d.Opacity = p.Opacity; d.AutoUpdate = p.AutoUpdate; d.Background = p.Background; d.AutoStart = p.AutoStart; d.People = p.People; d.Todo = p.Todo; d.TodoShown = p.TodoShown; d.Lunch = p.Lunch; d.LunchRoom = p.LunchRoom; d.Visitor = p.Visitor; d.VisitTo = p.VisitTo; d.Coffee = p.Coffee; d.Study = p.Study; d.NoteShare = p.NoteShare; d.NoteKey = p.NoteKey; d.UpdateShare = p.UpdateShare; d.Mono = p.Mono; d.Me = p.Me; d.MeAsked = p.MeAsked; }
                 p = d;
             }
             Plan = p;
@@ -6097,6 +6296,7 @@ namespace HaemaPlan
             if (snapshotPath == null) Store.KeepStarter();
             Plan team = Store.Starter();
             if (team == null) return;
+            if (team.Visitor.Length > 0 && Plan.Visitor.Length == 0) { Plan.Visitor = team.Visitor; Plan.VisitTo = team.VisitTo; Save(); }
             if (team.UpdateShare.Length > 0 && Plan.UpdateShare != team.UpdateShare) { Plan.UpdateShare = team.UpdateShare; Updater.Share = Plan.UpdateShare; Save(); }
             if (team.NoteShare.Length == 0) return;
             bool teamFolder = !Notes.IsWeb(team.NoteShare);
@@ -6829,6 +7029,48 @@ namespace HaemaPlan
                 }
                 log.AppendLine("     two screens started 7 min apart: same room and doing for " + Math.Round(100 * same / all, 1) + "% of the hour");
                 if (same / all < 0.97) throw new Exception("the screens do not agree: " + same / all);
+            });
+            step("visitor", delegate
+            {
+                var folkV = new List<Person> { new Person { Name = "가" }, new Person { Name = "아빠", Room = cat.Map.Names[cat.Map.RealRooms - 1] } };
+                var lay = new PeopleLayer { Active = true, CoffeeOn = false, TreeOn = false, Visitor = "꼬마", VisitTo = "아빠" };
+                lay.SetPeople(folkV, 61);
+                lay.SetMap(cat.Map);
+                lay.SetLunch("", "");
+                DateTime day = new DateTime(2026, 12, 14);
+                int vm = lay.VisitMinute(day);
+                if (vm < 600 || vm >= 17 * 60 + 30) throw new Exception("visit at " + vm);
+                DateTime clock = day.AddMinutes(vm - 1);
+                double kissAt = -1, goneAt = -1, start = -1;
+                for (int i = 0; i < 6 * 60 * 20; i++)
+                {
+                    lay.Tick(0.05, false, clock);
+                    double sec = i * 0.05;
+                    if (start < 0 && lay.Visiting) start = sec;
+                    if (kissAt < 0 && lay.VisitPhase == 2) kissAt = sec;
+                    if (kissAt >= 0 && goneAt < 0 && !lay.Visiting) { goneAt = sec; break; }
+                    clock = clock.AddSeconds(0.05);
+                }
+                log.AppendLine("     visitor: in at " + (int)start + " s, kiss after " + (int)(kissAt - start) + " s, gone " + (int)(goneAt - kissAt) + " s later");
+                if (start < 0 || kissAt < 0 || goneAt < 0) throw new Exception("the visit did not happen: " + start + " / " + kissAt + " / " + goneAt);
+                // and only once that day
+                for (int i = 0; i < 10 * 60 * 20; i++) { lay.Tick(0.05, false, clock); clock = clock.AddSeconds(0.05); if (lay.Visiting) throw new Exception("came twice"); }
+                // a picture of the kiss
+                if (people.Sims.Count > 0)
+                {
+                    string keepV = people.Visitor, keepT = people.VisitTo;
+                    people.Visitor = "다솜"; people.VisitTo = people.Sims[0].Who.Name;
+                    people.Active = true;
+                    people.ForceVisit();
+                    DateTime c2 = DateTime.Today.AddHours(3);
+                    for (int i = 0; i < 4 * 60 * 20 && people.VisitPhase != 2; i++) { people.Tick(0.05, false, c2); c2 = c2.AddSeconds(0.05); }
+                    for (int i = 0; i < 20; i++) { people.Tick(0.05, false, c2); c2 = c2.AddSeconds(0.05); }
+                    UpdateLayout();
+                    SavePng(root, IOPath.Combine(dir, "visit.png"));
+                    people.Visitor = keepV; people.VisitTo = keepT;
+                    people.Active = false;
+                    ApplyPeople();
+                }
             });
             step("tree", delegate
             {
@@ -7744,6 +7986,13 @@ namespace HaemaPlan
             MenuItem treeNow = MI("지금 트리 꾸미기 (5분)  ·  12/25까지 매일 16~18시 중 30분" + (Gather.TreeTime(DateTime.Today.AddHours(17)) || (DateTime.Today.Month == 12 && DateTime.Today.Day >= Gather.TreeFirstDay && DateTime.Today.Day <= Gather.TreeLastDay) ? "  ·  오늘 " + Gather.TreeText(DateTime.Today) : ""), delegate { people.Force(Gather.Tree, 5); SetStatus("다 같이 모여서 크리스마스 트리를 꾸며요"); });
             treeNow.IsEnabled = Plan.People.Count > 0;
             ppl.Items.Add(treeNow);
+            if (Plan.Visitor.Length > 0 && Plan.VisitTo.Length > 0)
+            {
+                int vm = people.VisitMinute(DateTime.Today);
+                MenuItem visitNow = MI("지금 " + Esc(Plan.Visitor) + " 부르기  ·  하루 한 번 (오늘 " + LunchSpot.TimeText(vm) + ")", delegate { people.ForceVisit(); SetStatus(Plan.Visitor + "가 " + Plan.VisitTo + "에게 놀러 와요"); });
+                visitNow.IsEnabled = Plan.People.Any(x => string.Equals((x.Name ?? "").Trim(), Plan.VisitTo, StringComparison.OrdinalIgnoreCase));
+                ppl.Items.Add(visitNow);
+            }
             string coffeeToday = Gather.CoffeeText(DateTime.Now, hasLunch ? lunchA : -1, hasLunch ? lunchB : -1);
             MenuItem coffee = MI("가끔 모여서 커피타임 (수·목에는 더 자주)" + (Plan.Coffee && coffeeToday.Length > 0 ? "  ·  오늘 " + coffeeToday : ""), delegate
             {
