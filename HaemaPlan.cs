@@ -1463,7 +1463,7 @@ namespace HaemaPlan
         public bool SunAlways;              // for the self-test: the sun is in the windows at any hour
         public Point Pos;
         public double Travelled;
-        readonly Random rnd;
+        Random rnd;
         readonly List<Point> path = new List<Point>();
         Mode mode = Mode.Sit;
         double heading, t, dur = 1.5, speed = 24, gait, tail, tailRate = 1.8, headTurn, headWant, breath, legT;
@@ -1516,6 +1516,7 @@ namespace HaemaPlan
             sunAt = -1;
             sunShow = 0;
             if (m == null || !m.Valid) return;
+            lastSlot = long.MinValue;           // a new plan: take up the slot's place in it again
             if (old == null || !old.Valid)
             {
                 room = rnd.Next(m.Rooms.Count);
@@ -1906,9 +1907,55 @@ namespace HaemaPlan
         }
 
         // one tick of cat life. mouse is the pointer position over the plan, or null when it is elsewhere.
+        // The cat's day is cut into slots of a few minutes. At the start of each one every launcher makes the same choice
+        // (from the date and the slot), so the cat goes to the same room or does the same thing on every screen; in
+        // between it lives its own little life, and the next slot brings them together again.
+        public const double SlotSeconds = 150;
+        public Func<DateTime> Clock = () => DateTime.Now;
+        long lastSlot = long.MinValue;
+        public int SlotsSynced;
+
+        static uint SlotHash(long a)
+        {
+            unchecked
+            {
+                ulong x = (ulong)a * 0x9E3779B97F4A7C15UL;
+                x ^= x >> 31; x *= 0xBF58476D1CE4E5B9UL; x ^= x >> 27;
+                return (uint)(x >> 16);
+            }
+        }
+
+        void SyncSlot(DateTime now)
+        {
+            long day = now.Year * 372 + now.Month * 31 + now.Day;
+            long slot = day * 1000 + (long)Math.Floor(now.TimeOfDay.TotalSeconds / SlotSeconds);
+            if (slot == lastSlot) return;
+            bool first = lastSlot == long.MinValue;
+            lastSlot = slot;
+            uint h = SlotHash(slot);
+            rnd = new Random((int)(h & 0x7fffffff));
+            SlotsSynced++;
+            int n = Map.Rooms.Count, target = (int)(SlotHash(slot + 77) % (uint)n);
+            if (first)
+            {
+                // where it is when the launcher starts: the same room for everybody
+                room = (int)(SlotHash(slot + 13) % (uint)n);
+                Pos = new Point(Map.Rooms[room].X + Map.Rooms[room].Width / 2, Map.Rooms[room].Y + Map.Rooms[room].Height * 0.65);
+                path.Clear();
+            }
+            if (holdT > 0) return;          // somebody is stroking it: it stays for that
+            double r = (h % 1000) / 1000.0;
+            if (r < 0.14 && GoSun(false)) return;
+            if (r >= 0.14 && r < 0.28 && GoFriend()) return;
+            if (r >= 0.28 && r < 0.36 && Map.Naps.Count > 0) { GoNap(); return; }
+            if (room == target) Begin(r < 0.6 ? Mode.Loaf : Mode.Sit, 8 + rnd.NextDouble() * 12);
+            else Go(target, 28, null);
+        }
+
         public void Step(double dt, Point? mouse)
         {
             if (Map == null || !Map.Valid) return;
+            SyncSlot(Clock());
             if (room >= Map.Rooms.Count) Settle();
             if (dt > 0.1) dt = 0.1;
             t += dt;
@@ -5615,6 +5662,7 @@ namespace HaemaPlan
                 Top = Store.Clamp(Plan.Top, vt, Math.Max(vt, vb - 120));
             }
             if ((App.ProbePath != null || App.Quiet) && !Plan.Maximized) ShowActivated = false;
+            if (App.Updated) ShowActivated = false;          // back after an update: not in front of whatever people are working on
 
             root = new Border { Background = PaperBrush(), BorderBrush = Ui.B(Ui.C(0xD8CFC2)), BorderThickness = new Thickness(1) };
             var dock = new DockPanel();
@@ -7124,6 +7172,24 @@ namespace HaemaPlan
                     Store.FilePath = keep;
                 }
             });
+            step("cat on every screen", delegate
+            {
+                CatMap map = cat.Map;
+                DateTime t1 = new DateTime(2026, 12, 14, 10, 0, 0), t2 = t1.AddMinutes(7);
+                var c1 = new CatLayer(1) { Active = true }; var c2 = new CatLayer(2) { Active = true };
+                c1.Clock = () => t1; c2.Clock = () => t2;
+                c1.SetMap(map); c2.SetMap(map);
+                for (int i = 0; i < 7 * 60 * 20; i++) { c1.Step(0.05, null); t1 = t1.AddSeconds(0.05); }
+                double same = 0, all = 0;
+                for (int i = 0; i < 60 * 60 * 20; i++)
+                {
+                    c1.Step(0.05, null); c2.Step(0.05, null);
+                    t1 = t1.AddSeconds(0.05); t2 = t2.AddSeconds(0.05);
+                    if (i % 20 == 0) { all++; if (c1.RoomAt() == c2.RoomAt()) same++; }
+                }
+                log.AppendLine("     two cats started 7 min apart: same room " + Math.Round(100 * same / all) + "% of the hour, " + c1.SlotsSynced + " slots");
+                if (same / all < 0.6) throw new Exception("the cats do not agree: " + same / all);
+            });
             step("same on every screen", delegate
             {
                 var folkA = new List<Person> { new Person { Name = "가" }, new Person { Name = "나", Habit = "wander" }, new Person { Name = "다" } };
@@ -8215,7 +8281,7 @@ namespace HaemaPlan
             m.Items.Add(MI("설정 파일 다시 읽기", delegate { loadError = null; LoadPlan(); Tone.Mono = Plan.Mono; Notes.Key = Plan.NoteKey; root.Background = PaperBrush(); Rebuild(); ApplyCat(); ApplyPeople(); ApplyTodo(); ApplyOpacity(); SetStatus(loadError == null ? "다시 읽었어요" : "plan.json을 읽지 못했어요: " + loadError); }));
             m.Items.Add(new Separator());
             m.Items.Add(MI("업데이트 확인  ·  지금 " + Updater.Text(Updater.Current) + (Updater.IsDev ? " (개발판)" : ""), delegate { CheckUpdate(true); }));
-            MenuItem ua = MI("새 버전이 올라오면 알려주기", delegate { Plan.AutoUpdate = !Plan.AutoUpdate; Save(); });
+            MenuItem ua = MI("새 버전이 올라오면 자동으로 업데이트 (10분마다 확인)", delegate { Plan.AutoUpdate = !Plan.AutoUpdate; Save(); });
             ua.IsChecked = Plan.AutoUpdate;
             m.Items.Add(ua);
             m.Items.Add(MI("GitHub 페이지 열기", delegate { try { Process.Start(Updater.Site); } catch { } }));
@@ -8475,6 +8541,7 @@ namespace HaemaPlan
             updateYes.Click += delegate { DoUpdate(); };
             updateNo.Click += delegate
             {
+                StopAutoUpdate();
                 if (pending != null) skippedTag = pending.Tag;
                 pending = null;
                 updateBar.Visibility = Visibility.Collapsed;
@@ -8539,7 +8606,7 @@ namespace HaemaPlan
                 if (Plan.AutoUpdate && !Updater.IsDev) CheckUpdate(false);
             };
             first.Start();
-            updateTimer = new DispatcherTimer { Interval = TimeSpan.FromHours(3) };
+            updateTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(10) };
             updateTimer.Tick += delegate { if (Plan.AutoUpdate && !Updater.IsDev && pending == null) CheckUpdate(false); };
             updateTimer.Start();
             StartNotes();
@@ -8667,6 +8734,7 @@ namespace HaemaPlan
                     }
                     if (!manual && info.Tag == skippedTag) return;
                     ShowUpdate(info);
+                    if (!manual && Plan.AutoUpdate) StartAutoUpdate();
                 }));
             });
         }
@@ -8679,6 +8747,34 @@ namespace HaemaPlan
             updateBar.Visibility = Visibility.Visible;
             if (tray != null && !IsActive)
                 try { tray.ShowBalloonTip(6000, Plan.Title, "새 버전(" + Updater.Text(info.Version) + ")이 올라왔어요. 눌러서 열면 바로 업데이트할 수 있어요.", System.Windows.Forms.ToolTipIcon.None); } catch { }
+        }
+
+        // a new version found by itself: it goes in after a short countdown (unless "later" is pressed), and waits while
+        // something is being typed
+        DispatcherTimer autoTimer;
+        int autoLeft;
+        void StartAutoUpdate()
+        {
+            if (autoTimer != null) return;
+            autoLeft = 20;
+            autoTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            autoTimer.Tick += delegate
+            {
+                if (pending == null || updateBar.Visibility != Visibility.Visible) { StopAutoUpdate(); return; }
+                bool typing = (today != null && today.IsKeyboardFocusWithin) || (search != null && search.IsKeyboardFocusWithin) || roomViews.Any(v => v.NameEditor != null)
+                    || OwnedWindows.Count > 0;
+                if (typing) return;
+                autoLeft--;
+                updateYes.Content = autoLeft > 0 ? "지금 업데이트 (" + autoLeft + ")" : "업데이트 중…";
+                if (autoLeft <= 0) { StopAutoUpdate(); DoUpdate(); }
+            };
+            autoTimer.Start();
+            updateYes.Content = "지금 업데이트 (" + autoLeft + ")";
+        }
+        void StopAutoUpdate()
+        {
+            if (autoTimer != null) { autoTimer.Stop(); autoTimer = null; }
+            updateYes.Content = "지금 업데이트";
         }
 
         void DoUpdate()
