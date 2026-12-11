@@ -66,6 +66,7 @@ namespace HaemaPlan
         public double Opacity = 1.0;
         public bool Background = true, AutoStart;
         public string Lunch = "", LunchRoom = "";       // "11:30-12:00": everybody eats together then; the room is chosen when empty
+        public bool Mono;                               // rooms, folders and halls in shades of grey (the people and the cat keep their colours)
         public string NoteShare = "";                   // a folder everybody can reach (a server share): the notes on the characters are kept there for all to see
         public bool Coffee = true, Study = true;        // coffee together now and then (more often on Wednesdays and Thursdays); on Thursdays the lunch hour is a study group
         public List<Person> People = new List<Person>();
@@ -131,6 +132,7 @@ namespace HaemaPlan
             p.LunchRoom = S(root, "lunchRoom", "").Trim();
             p.Coffee = B(root, "coffeeTime", true);
             p.NoteShare = S(root, "noteShare", "").Trim();
+            p.Mono = B(root, "mono", false);
             p.Study = B(root, "thursdayStudy", true);
             foreach (object po in A(root, "people"))
             {
@@ -237,6 +239,7 @@ namespace HaemaPlan
             sb.Append("  \"autoStart\": ").Append(p.AutoStart ? "true" : "false").Append(",\n");
             sb.Append("  \"lunch\": ").Append(Q(p.Lunch)).Append(",\n");
             sb.Append("  \"lunchRoom\": ").Append(Q(p.LunchRoom)).Append(",\n");
+            sb.Append("  \"mono\": ").Append(p.Mono ? "true" : "false").Append(",\n");
             sb.Append("  \"noteShare\": ").Append(Q(p.NoteShare)).Append(",\n");
             sb.Append("  \"coffeeTime\": ").Append(p.Coffee ? "true" : "false").Append(",\n");
             sb.Append("  \"thursdayStudy\": ").Append(p.Study ? "true" : "false").Append(",\n");
@@ -398,6 +401,18 @@ namespace HaemaPlan
         {
             Key = key; Label = label; Floor = Ui.C(floor); Accent = Ui.C(accent); Deep = Ui.C(deep);
         }
+        Tone(Tone t) { Key = t.Key; Label = t.Label; Floor = Grey(t.Floor); Accent = Grey(t.Accent); Deep = Grey(t.Deep); }
+
+        // the black-and-white look: every room keeps its own lightness, without the colour
+        public static bool Mono;
+        public static Color Grey(Color c)
+        {
+            byte l = (byte)Math.Round(c.R * 0.3 + c.G * 0.59 + c.B * 0.11);
+            return Color.FromRgb(l, l, l);
+        }
+        public static Color Look(Color c) { return Mono ? Grey(c) : c; }
+        public static Color Hall { get { return Look(Ui.HallFloor); } }
+        public static Color PaperColor { get { return Mono ? Color.FromRgb(0xF7, 0xF7, 0xF7) : Ui.Paper; } }
         public static readonly Tone[] All =
         {
             new Tone("peach", "살구", 0xFFE8DC, 0xF08F6B, 0xB4583A),
@@ -411,8 +426,9 @@ namespace HaemaPlan
         };
         public static Tone Of(string key)
         {
-            foreach (Tone t in All) if (t.Key == key) return t;
-            return All[0];
+            Tone found = All[0];
+            foreach (Tone t in All) if (t.Key == key) { found = t; break; }
+            return Mono ? new Tone(found) : found;
         }
         public static Tone Unused(ICollection<string> used, int fallback)
         {
@@ -822,7 +838,7 @@ namespace HaemaPlan
             double w = ActualWidth, h = ActualHeight;
             if (w < 20 || h < 10) return;
             const double T = 6;
-            dc.DrawRectangle(Ui.B(Ui.HallFloor), null, new Rect(0, 0, w, h));
+            dc.DrawRectangle(Ui.B(Tone.Hall), null, new Rect(0, 0, w, h));
             Pen tile = Ui.P(Ui.C(0xE8E0D4), 1);
             for (double x = T + 28.5; x < w - T; x += 28) dc.DrawLine(tile, new Point(x, 0), new Point(x, h));
             double mid = Math.Floor(h / 2) + 0.5;
@@ -864,11 +880,11 @@ namespace HaemaPlan
         protected override void OnRender(DrawingContext dc)
         {
             if (PlanRect.Width <= 0 || PlanRect.Height <= 0) return;
-            Color c = Ui.C(0xE3A596);
+            Color c = Tone.Look(Ui.C(0xE3A596));
             var line = new Pen(Ui.B(c), 1) { DashStyle = new DashStyle(new double[] { 6, 2, 1.5, 2 }, 0) };
             line.Freeze();
             Pen ring = Ui.P(c, 1.2);
-            Brush paper = Ui.B(Ui.Paper), ink = Ui.B(Ui.C(0xC57F6E));
+            Brush paper = Ui.B(Tone.PaperColor), ink = Ui.B(Tone.Look(Ui.C(0xC57F6E)));
             const double R = 9;
             for (int i = 0; i < Xs.Count; i++)
             {
@@ -4104,7 +4120,7 @@ namespace HaemaPlan
             {
                 if (i % 2 == 1)
                 {
-                    dc.DrawRectangle(Ui.B(Ui.HallFloor), null, new Rect(T, Math.Round(y), w - 2 * T, Hall));
+                    dc.DrawRectangle(Ui.B(Tone.Hall), null, new Rect(T, Math.Round(y), w - 2 * T, Hall));
                     y += Hall + 1;
                 }
                 double cw = (w - 2 * T + 1) / Shape[i], y0 = Math.Round(y), y1 = Math.Round(y + rowH) - (i < Shape.Length - 1 ? 1 : 0);
@@ -4575,7 +4591,7 @@ namespace HaemaPlan
         public MainWindow(string snapshot)
         {
             snapshotPath = snapshot;
-            LoadPlan();
+            LoadPlan(); Tone.Mono = Plan.Mono;
 
             Title = Plan.Title;
             Width = Plan.Width; Height = Plan.Height;
@@ -4714,8 +4730,8 @@ namespace HaemaPlan
             var g = new DrawingGroup();
             using (var dc = g.Open())
             {
-                dc.DrawRectangle(Ui.B(Ui.Paper), null, new Rect(0, 0, 18, 18));
-                dc.DrawRectangle(Ui.B(Ui.C(0xE6DDCF)), null, new Rect(0, 0, 1, 1));
+                dc.DrawRectangle(Ui.B(Tone.PaperColor), null, new Rect(0, 0, 18, 18));
+                dc.DrawRectangle(Ui.B(Tone.Look(Ui.C(0xE6DDCF))), null, new Rect(0, 0, 1, 1));
             }
             var b = new DrawingBrush(g) { TileMode = TileMode.Tile, Viewport = new Rect(0, 0, 18, 18), ViewportUnits = BrushMappingMode.Absolute, Stretch = Stretch.None };
             b.Freeze();
@@ -5134,7 +5150,7 @@ namespace HaemaPlan
             if (p == null || p.Rows.Count == 0)
             {
                 Plan d = Store.Default();
-                if (p != null) { d.Title = p.Title; d.Left = p.Left; d.Top = p.Top; d.Width = p.Width; d.Height = p.Height; d.Pinned = p.Pinned; d.Maximized = p.Maximized; d.Cat = p.Cat; d.Opacity = p.Opacity; d.AutoUpdate = p.AutoUpdate; d.Background = p.Background; d.AutoStart = p.AutoStart; d.People = p.People; d.Todo = p.Todo; d.TodoShown = p.TodoShown; d.Lunch = p.Lunch; d.LunchRoom = p.LunchRoom; d.Coffee = p.Coffee; d.Study = p.Study; d.NoteShare = p.NoteShare; }
+                if (p != null) { d.Title = p.Title; d.Left = p.Left; d.Top = p.Top; d.Width = p.Width; d.Height = p.Height; d.Pinned = p.Pinned; d.Maximized = p.Maximized; d.Cat = p.Cat; d.Opacity = p.Opacity; d.AutoUpdate = p.AutoUpdate; d.Background = p.Background; d.AutoStart = p.AutoStart; d.People = p.People; d.Todo = p.Todo; d.TodoShown = p.TodoShown; d.Lunch = p.Lunch; d.LunchRoom = p.LunchRoom; d.Coffee = p.Coffee; d.Study = p.Study; d.NoteShare = p.NoteShare; d.Mono = p.Mono; }
                 p = d;
             }
             Plan = p;
@@ -5247,6 +5263,18 @@ namespace HaemaPlan
             for (; d != null; d = d is Visual ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d))
                 if (d == parent) return true;
             return false;
+        }
+
+        // the black-and-white look on or off: the rooms are built again in the new colours
+        void SetMono(bool on)
+        {
+            Plan.Mono = on;
+            Tone.Mono = on;
+            root.Background = PaperBrush();
+            Rebuild();
+            axis.InvalidateVisual();
+            Save();
+            SetStatus(on ? "흑백 톤으로 바꿨어요  ·  캐릭터와 고양이는 그대로 컬러예요" : "다시 알록달록한 색으로 돌아왔어요");
         }
 
         // ---------------------------------------------------------- notes on the characters
@@ -6110,6 +6138,27 @@ namespace HaemaPlan
                     Store.FilePath = keep;
                 }
             });
+            step("mono", delegate
+            {
+                Color before = roomViews[0].Chrome.Tone.Floor;
+                SetMono(true);
+                UpdateLayout();
+                Tone t = roomViews[0].Chrome.Tone;
+                if (t.Floor.R != t.Floor.G || t.Floor.G != t.Floor.B || t.Accent.R != t.Accent.B) throw new Exception("not grey: " + t.Floor + " / " + t.Accent);
+                if (before.R == before.B) throw new Exception("the colour look was grey to begin with");
+                SavePng(root, IOPath.Combine(dir, "mono.png"));
+                string keep = Store.FilePath;
+                try
+                {
+                    Store.FilePath = IOPath.Combine(dir, "mono.json");
+                    Store.Save(Plan);
+                    if (!Store.Load().Mono) throw new Exception("mono round trip");
+                }
+                finally { Store.FilePath = keep; }
+                SetMono(false);
+                UpdateLayout();
+                if (roomViews[0].Chrome.Tone.Floor != before) throw new Exception("colours did not come back");
+            });
             step("notes", delegate
             {
                 if (Plan.People.Count == 0 || people.Sims.Count == 0) throw new Exception("needs people");
@@ -6656,6 +6705,9 @@ namespace HaemaPlan
             addPerson.IsEnabled = Plan.People.Count < 6;
             ppl.Items.Add(addPerson);
             m.Items.Add(ppl);
+            MenuItem mono = MI("흑백 톤 (캐릭터·고양이는 컬러)", delegate { SetMono(!Plan.Mono); });
+            mono.IsChecked = Plan.Mono;
+            m.Items.Add(mono);
             double opacityBefore = Plan.Opacity;
             var op = new MenuItem { Header = "투명도" };
             var opText = new TextBlock { Width = 84, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Text = "불투명도 " + (int)Math.Round(Plan.Opacity * 100) + "%" };
@@ -6682,7 +6734,7 @@ namespace HaemaPlan
             m.Closed += delegate { if (Plan.Opacity != opacityBefore) Save(); };
             m.Items.Add(new Separator());
             m.Items.Add(MI("설정 파일 열기 (plan.json)", delegate { Save(); try { Process.Start("notepad.exe", "\"" + Store.FilePath + "\""); } catch { } }));
-            m.Items.Add(MI("설정 파일 다시 읽기", delegate { loadError = null; LoadPlan(); Rebuild(); ApplyCat(); ApplyPeople(); ApplyTodo(); ApplyOpacity(); SetStatus(loadError == null ? "다시 읽었어요" : "plan.json을 읽지 못했어요: " + loadError); }));
+            m.Items.Add(MI("설정 파일 다시 읽기", delegate { loadError = null; LoadPlan(); Tone.Mono = Plan.Mono; root.Background = PaperBrush(); Rebuild(); ApplyCat(); ApplyPeople(); ApplyTodo(); ApplyOpacity(); SetStatus(loadError == null ? "다시 읽었어요" : "plan.json을 읽지 못했어요: " + loadError); }));
             m.Items.Add(new Separator());
             m.Items.Add(MI("업데이트 확인  ·  지금 " + Updater.Text(Updater.Current) + (Updater.IsDev ? " (개발판)" : ""), delegate { CheckUpdate(true); }));
             MenuItem ua = MI("새 버전이 올라오면 알려주기", delegate { Plan.AutoUpdate = !Plan.AutoUpdate; Save(); });
