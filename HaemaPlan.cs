@@ -6470,6 +6470,7 @@ namespace HaemaPlan
                     noteReading = false;
                     noteError = err;
                     if (got == null || path != NotePath) return;
+                    CheckVisitCall(got);
                     people.Notes = got;
                     ShowToday();
                     people.InvalidateVisual();
@@ -6484,6 +6485,35 @@ namespace HaemaPlan
             noteTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
             noteTimer.Tick += delegate { ReadNotes(); };
             noteTimer.Start();
+        }
+
+        // "call her now" goes to everybody: a mark kept with the notes (where everybody reads them every few seconds)
+        public const string VisitMark = "@visit";
+        long visitSeen = -1;          // the newest call already acted on (UTC ticks); -1 until the first reading
+
+        void CallVisitor()
+        {
+            long now = DateTime.UtcNow.Ticks;
+            visitSeen = now;
+            people.ForceVisit();
+            SetStatus(Plan.Visitor + "가 " + Plan.VisitTo + "에게 놀러 와요" + (Plan.NoteShare.Length > 0 ? "  ·  모두의 화면에 보여요" : ""));
+            if (Plan.NoteShare.Length == 0) return;
+            string path = NotePath;
+            ThreadPool.QueueUserWorkItem(delegate { try { Notes.Write(path, VisitMark, now.ToString(CultureInfo.InvariantCulture), DateTime.UtcNow); } catch { } });
+        }
+
+        void CheckVisitCall(Dictionary<string, string> got)
+        {
+            string v;
+            long ticks;
+            bool has = got.TryGetValue(VisitMark, out v) && long.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out ticks);
+            if (!has) { if (visitSeen < 0) visitSeen = 0; return; }
+            ticks = long.Parse(v, CultureInfo.InvariantCulture);
+            got.Remove(VisitMark);
+            if (visitSeen < 0) { visitSeen = ticks; return; }         // a call from before this launcher started: not shown again
+            if (ticks <= visitSeen) return;
+            visitSeen = ticks;
+            if ((DateTime.UtcNow - new DateTime(ticks, DateTimeKind.Utc)).TotalMinutes < 2 && !people.Visiting) people.ForceVisit();
         }
 
         // the box in the header: my character's note now (unless it is being typed in)
@@ -7133,6 +7163,20 @@ namespace HaemaPlan
             });
             step("visitor", delegate
             {
+                {
+                    long keepSeen = visitSeen;
+                    var got = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    visitSeen = -1;
+                    got[VisitMark] = DateTime.UtcNow.AddMinutes(-1).Ticks.ToString(CultureInfo.InvariantCulture);
+                    CheckVisitCall(new Dictionary<string, string>(got));          // first reading: an old call is only remembered
+                    if (people.Visiting) throw new Exception("an old call made her come");
+                    long fresh = DateTime.UtcNow.Ticks;
+                    got[VisitMark] = fresh.ToString(CultureInfo.InvariantCulture);
+                    var copy = new Dictionary<string, string>(got);
+                    CheckVisitCall(copy);
+                    if (visitSeen != fresh || copy.ContainsKey(VisitMark)) throw new Exception("a new call was not taken");
+                    visitSeen = keepSeen;
+                }
                 var folkV = new List<Person> { new Person { Name = "가" }, new Person { Name = "아빠", Room = cat.Map.Names[cat.Map.RealRooms - 1] } };
                 var lay = new PeopleLayer { Active = true, CoffeeOn = false, TreeOn = false, Visitor = "꼬마", VisitTo = "아빠" };
                 lay.SetPeople(folkV, 61);
@@ -8117,7 +8161,7 @@ namespace HaemaPlan
             if (Plan.Visitor.Length > 0 && Plan.VisitTo.Length > 0)
             {
                 int vm = people.VisitMinute(DateTime.Today);
-                MenuItem visitNow = MI("지금 " + Esc(Plan.Visitor) + " 부르기  ·  하루 한 번 (오늘 " + LunchSpot.TimeText(vm) + ")", delegate { people.ForceVisit(); SetStatus(Plan.Visitor + "가 " + Plan.VisitTo + "에게 놀러 와요"); });
+                MenuItem visitNow = MI("지금 " + Esc(Plan.Visitor) + " 부르기  ·  하루 한 번 (오늘 " + LunchSpot.TimeText(vm) + ")", delegate { CallVisitor(); });
                 visitNow.IsEnabled = Plan.People.Any(x => string.Equals((x.Name ?? "").Trim(), Plan.VisitTo, StringComparison.OrdinalIgnoreCase));
                 ppl.Items.Add(visitNow);
             }
