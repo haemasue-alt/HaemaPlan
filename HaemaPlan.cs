@@ -4708,6 +4708,7 @@ namespace HaemaPlan
         TextBlock status, searchHint;
         TextBox search, today;
         TextBlock todayHint;
+        Button todayClear;
         Button pinBtn, menuBtn, maxBtn, updateYes, updateNo;
         TextBlock titleText, footerTitle, updateText;
         Border updateBar;
@@ -4917,6 +4918,7 @@ namespace HaemaPlan
             var tg = new Grid();
             tg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             tg.ColumnDefinitions.Add(new ColumnDefinition());
+            tg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             tg.Children.Add(new TextBlock { Text = "\uE8BD", FontFamily = Ui.Icons, FontSize = 12, Foreground = Ui.B(Ui.C(0xC9962A)), VerticalAlignment = VerticalAlignment.Center });
             today = new TextBox { BorderThickness = new Thickness(0), Background = Brushes.Transparent, VerticalContentAlignment = VerticalAlignment.Center, FontSize = 12, Margin = new Thickness(5, 0, 0, 0), Foreground = Ui.B(Ui.Ink), MaxLength = Notes.MaxLength };
             todayHint = new TextBlock { Text = "오늘의 한마디", Foreground = Ui.B(Ui.C(0xA8915A)), FontSize = 12, IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(9, 0, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
@@ -4936,6 +4938,11 @@ namespace HaemaPlan
             };
             tg.Children.Add(todayHint);
             tg.Children.Add(today);
+            // x: takes my note off
+            todayClear = new Button { Content = "\uE711", Style = (Style)FindResource("IconBtn"), Width = 20, Height = 20, FontSize = 9, ToolTip = "한마디 지우기", Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Center };
+            todayClear.Click += delegate { today.Text = ""; SayToday(""); Keyboard.ClearFocus(); };
+            Grid.SetColumn(todayClear, 2);
+            tg.Children.Add(todayClear);
             tbox.Child = tg;
             right.Children.Add(tbox);
 
@@ -5550,6 +5557,7 @@ namespace HaemaPlan
             string now = null;
             if (Plan.Me.Length > 0) people.Notes.TryGetValue(Plan.Me, out now);
             today.Text = now ?? "";
+            todayClear.Visibility = string.IsNullOrEmpty(now) ? Visibility.Collapsed : Visibility.Visible;
             todayHint.Text = Plan.Me.Length > 0 ? "오늘의 한마디  ·  " + Plan.Me : "오늘의 한마디  ·  누르고 내 캐릭터 고르기";
         }
 
@@ -6299,7 +6307,7 @@ namespace HaemaPlan
                 }
                 {
                     var folk2 = new List<Person> { new Person { Name = "가" }, new Person { Name = "나", Hair = "bob" }, new Person { Name = "다", Hair = "long" } };
-                    var lay = new PeopleLayer { Active = true };
+                    var lay = new PeopleLayer { Active = true, CoffeeOn = false };      // (a real coffee break right after would keep them there)
                     lay.SetPeople(folk2, 61);
                     lay.SetMap(cat.Map);
                     lay.SetLunch("", "");
@@ -6402,13 +6410,13 @@ namespace HaemaPlan
                     Plan.Me = Plan.People[0].Name;
                     people.Notes[Plan.Me] = "오늘은 금요일!";
                     ShowToday();
-                    if (today.Text != "오늘은 금요일!" || !todayHint.Text.Contains(Plan.Me)) throw new Exception("today's box: '" + today.Text + "'");
+                    if (today.Text != "오늘은 금요일!" || !todayHint.Text.Contains(Plan.Me) || todayClear.Visibility != Visibility.Visible) throw new Exception("today's box: '" + today.Text + "'");
                     people.InvalidateVisual();
                     UpdateLayout();
                     SavePng(root, IOPath.Combine(dir, "today.png"));
                     people.Notes.Clear();
                     ShowToday();
-                    if (today.Text.Length != 0) throw new Exception("today's box not cleared");
+                    if (today.Text.Length != 0 || todayClear.Visibility == Visibility.Visible) throw new Exception("today's box not cleared");
                     // the team's starting plan, from inside an exe that is not running (as after an update)
                     if (Store.StarterIn(IOPath.Combine(dir, "nothing-here.exe")) != null) throw new Exception("starter from nowhere");
                     log.AppendLine("     starter inside this exe: " + (Store.StarterIn(Updater.ExePath) != null));
