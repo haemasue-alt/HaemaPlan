@@ -69,7 +69,8 @@ namespace HaemaPlan
         public string Me = "";                          // the character that is me: notes can only be left on that one
         public bool MeAsked;                            // asked once at the start already
         public bool Mono;                               // rooms, folders and halls in shades of grey (the people and the cat keep their colours)
-        public string NoteShare = "";                   // a folder everybody can reach (a server share): the notes on the characters are kept there for all to see
+        public string NoteShare = "";                   // a folder everybody can reach (a server share) or a web app address: the notes on the characters are kept there for all to see
+        public string NoteKey = "";                     // with a folder: the notes are kept encrypted with this, one file a day
         public bool Coffee = true, Study = true;        // coffee together now and then (more often on Wednesdays and Thursdays); on Thursdays the lunch hour is a study group
         public List<Person> People = new List<Person>();
         public List<Todo> Todo = new List<Todo>();
@@ -134,6 +135,7 @@ namespace HaemaPlan
             p.LunchRoom = S(root, "lunchRoom", "").Trim();
             p.Coffee = B(root, "coffeeTime", true);
             p.NoteShare = S(root, "noteShare", "").Trim();
+            p.NoteKey = S(root, "noteKey", "").Trim();
             p.Mono = B(root, "mono", false);
             p.Me = S(root, "me", "").Trim();
             p.MeAsked = B(root, "meAsked", false);
@@ -247,6 +249,7 @@ namespace HaemaPlan
             sb.Append("  \"meAsked\": ").Append(p.MeAsked ? "true" : "false").Append(",\n");
             sb.Append("  \"mono\": ").Append(p.Mono ? "true" : "false").Append(",\n");
             sb.Append("  \"noteShare\": ").Append(Q(p.NoteShare)).Append(",\n");
+            sb.Append("  \"noteKey\": ").Append(Q(p.NoteKey)).Append(",\n");
             sb.Append("  \"coffeeTime\": ").Append(p.Coffee ? "true" : "false").Append(",\n");
             sb.Append("  \"thursdayStudy\": ").Append(p.Study ? "true" : "false").Append(",\n");
             sb.Append("  \"people\": [");
@@ -331,12 +334,19 @@ namespace HaemaPlan
 
         static string StarterText()
         {
+            string inside = Inside();
+            if (inside != null) return inside;
             string side = IOPath.Combine(AppDomain.CurrentDomain.BaseDirectory, StarterName);
             if (File.Exists(side)) return File.ReadAllText(side, Encoding.UTF8);
+            return StarterIn(Updater.ExePath + ".old");
+        }
+
+        static string Inside()
+        {
             using (Stream res = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream(StarterName))
                 if (res != null)
                     using (var reader = new StreamReader(res, Encoding.UTF8)) return reader.ReadToEnd();
-            return StarterIn(Updater.ExePath + ".old");
+            return null;
         }
 
         // the starting plan inside another copy of the launcher, if it has one
@@ -360,8 +370,8 @@ namespace HaemaPlan
             try
             {
                 string side = IOPath.Combine(AppDomain.CurrentDomain.BaseDirectory, StarterName);
-                if (File.Exists(side)) return;
                 string text = StarterText();
+                if (File.Exists(side) && File.ReadAllText(side, Encoding.UTF8) == text) return;
                 if (text != null && FromStarter(text) != null) File.WriteAllText(side, text, new UTF8Encoding(false));
             }
             catch { }
@@ -2229,9 +2239,18 @@ namespace HaemaPlan
             return w.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || w.StartsWith("http://", StringComparison.OrdinalIgnoreCase);
         }
 
-        public static string PathFor(string share)
+        // With a key the notes go into one encrypted file a day (haemaplan-notes-20261211.dat): from midnight on, the
+        // day before is no longer read, and it is deleted by whoever reads or writes next.
+        public const string DayPrefix = "haemaplan-notes-", DayExt = ".dat";
+        public static string Key = "";
+        public static string DayFile(DateTime localDay) { return DayPrefix + localDay.ToString("yyyyMMdd", CultureInfo.InvariantCulture) + DayExt; }
+
+        public static string PathFor(string share) { return PathFor(share, DateTime.Now); }
+        public static string PathFor(string share, DateTime localNow)
         {
             if (IsWeb(share)) return share.Trim();
+            if (Key.Length > 0 && !string.IsNullOrWhiteSpace(share))
+                return IOPath.Combine(Environment.ExpandEnvironmentVariables(share.Trim()), DayFile(localNow));
             if (!string.IsNullOrWhiteSpace(share)) return IOPath.Combine(Environment.ExpandEnvironmentVariables(share.Trim()), FileName);
             return IOPath.Combine(IOPath.GetDirectoryName(IOPath.GetFullPath(Store.FilePath)), FileName);
         }
@@ -2278,12 +2297,93 @@ namespace HaemaPlan
             using (var rd = new StreamReader(resp.GetResponseStream(), Encoding.UTF8)) return rd.ReadToEnd();
         }
 
+        static bool Sealed(string path) { return path.EndsWith(DayExt, StringComparison.OrdinalIgnoreCase); }
+
+        static byte[] keyBytes;
+        static string keyFor;
+        static byte[] KeyBytes()
+        {
+            if (keyBytes == null || keyFor != Key)
+            {
+                using (var kdf = new System.Security.Cryptography.Rfc2898DeriveBytes(Key, Encoding.UTF8.GetBytes("HaemaPlan notes"), 20000))
+                    keyBytes = kdf.GetBytes(64);
+                keyFor = Key;
+            }
+            return keyBytes;
+        }
+
+        // AES-256 with a fresh IV each time, and an HMAC so a damaged or foreign file is refused
+        public static byte[] Seal(string text)
+        {
+            byte[] k = KeyBytes(), plain = Encoding.UTF8.GetBytes(text);
+            using (var aes = new System.Security.Cryptography.AesCryptoServiceProvider())
+            {
+                aes.Key = k.Take(32).ToArray();
+                aes.GenerateIV();
+                byte[] body;
+                using (var enc = aes.CreateEncryptor()) body = enc.TransformFinalBlock(plain, 0, plain.Length);
+                byte[] data = aes.IV.Concat(body).ToArray();
+                using (var mac = new System.Security.Cryptography.HMACSHA256(k.Skip(32).ToArray()))
+                    return mac.ComputeHash(data).Concat(data).ToArray();
+            }
+        }
+
+        public static string Open(byte[] blob)
+        {
+            if (blob.Length == 0) return "";
+            byte[] k = KeyBytes();
+            if (blob.Length < 32 + 16 + 16) throw new Exception("한마디 파일이 망가졌어요");
+            byte[] data = blob.Skip(32).ToArray();
+            using (var mac = new System.Security.Cryptography.HMACSHA256(k.Skip(32).ToArray()))
+                if (!mac.ComputeHash(data).SequenceEqual(blob.Take(32))) throw new Exception("한마디 파일을 열 수 없어요 (열쇠가 달라요)");
+            using (var aes = new System.Security.Cryptography.AesCryptoServiceProvider())
+            {
+                aes.Key = k.Take(32).ToArray();
+                aes.IV = data.Take(16).ToArray();
+                using (var dec = aes.CreateDecryptor())
+                {
+                    byte[] plain = dec.TransformFinalBlock(data, 16, data.Length - 16);
+                    return Encoding.UTF8.GetString(plain);
+                }
+            }
+        }
+
+        static string[] Lines(string text) { return text.Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.TrimEnd('\r')).ToArray(); }
+
+        // earlier days' files go (at most every few minutes, a server folder can be slow to list)
+        static DateTime lastSweep = DateTime.MinValue;
+        public static int Sweep(string path, bool now)
+        {
+            if (!Sealed(path) || (!now && (DateTime.UtcNow - lastSweep).TotalMinutes < 5)) return 0;
+            lastSweep = DateTime.UtcNow;
+            int gone = 0;
+            string dir = IOPath.GetDirectoryName(path), keep = IOPath.GetFileName(path);
+            try
+            {
+                foreach (string f in Directory.GetFiles(dir, DayPrefix + "*" + DayExt))
+                    if (!string.Equals(IOPath.GetFileName(f), keep, StringComparison.OrdinalIgnoreCase))
+                        try { File.Delete(f); gone++; } catch { }
+            }
+            catch { }
+            return gone;
+        }
+
         public static Dictionary<string, string> Read(string path, DateTime utcNow)
         {
             if (IsWeb(path)) return ParseWeb(Web(path, null));
             var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            Sweep(path, false);
             if (!File.Exists(path)) return d;
-            foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
+            string[] all;
+            if (Sealed(path))
+            {
+                byte[] blob;
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var ms = new MemoryStream()) { fs.CopyTo(ms); blob = ms.ToArray(); }
+                all = Lines(Open(blob));
+            }
+            else all = File.ReadAllLines(path, Encoding.UTF8);
+            foreach (string line in all)
             {
                 string[] p = line.Split('\t');
                 long ticks;
@@ -2306,6 +2406,7 @@ namespace HaemaPlan
             }
             string dir = IOPath.GetDirectoryName(path);
             if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            if (Sealed(path)) { WriteSealed(path, name, text, utcNow); return; }
             var keep = new List<string>();
             if (File.Exists(path))
                 foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
@@ -2322,6 +2423,38 @@ namespace HaemaPlan
             File.WriteAllLines(temp, keep, new UTF8Encoding(false));
             try { File.Copy(temp, path, true); }
             finally { try { File.Delete(temp); } catch { } }
+        }
+
+        // the day's file is opened for this launcher alone while it is changed, so two people writing at once both count
+        static void WriteSealed(string path, string name, string text, DateTime utcNow)
+        {
+            FileStream fs = null;
+            for (int i = 0; fs == null; i++)
+            {
+                try { fs = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+                catch (IOException) { if (i >= 40) throw; Thread.Sleep(75); }
+            }
+            using (fs)
+            {
+                byte[] blob;
+                using (var ms = new MemoryStream()) { fs.CopyTo(ms); blob = ms.ToArray(); }
+                var keep = new List<string>();
+                foreach (string line in Lines(blob.Length == 0 ? "" : Open(blob)))
+                {
+                    string[] p = line.Split('\t');
+                    long ticks;
+                    if (p.Length < 3 || !long.TryParse(p[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out ticks) || ticks <= utcNow.Ticks) continue;
+                    if (string.Equals(p[0].Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase)) continue;
+                    keep.Add(line);
+                }
+                text = Clean(text);
+                if (text.Length > 0) keep.Add(name.Trim() + "\t" + utcNow.AddHours(Hours).Ticks.ToString(CultureInfo.InvariantCulture) + "\t" + text);
+                byte[] sealedBytes = Seal(string.Join("\n", keep));
+                fs.SetLength(0);
+                fs.Position = 0;
+                fs.Write(sealedBytes, 0, sealedBytes.Length);
+            }
+            Sweep(path, true);
         }
     }
 
@@ -4740,7 +4873,7 @@ namespace HaemaPlan
         public MainWindow(string snapshot)
         {
             snapshotPath = snapshot;
-            LoadPlan(); Tone.Mono = Plan.Mono;
+            LoadPlan(); Tone.Mono = Plan.Mono; Notes.Key = Plan.NoteKey;
             AdoptTeamSettings();
 
             Title = Plan.Title;
@@ -5333,7 +5466,7 @@ namespace HaemaPlan
             if (p == null || p.Rows.Count == 0)
             {
                 Plan d = Store.Default();
-                if (p != null) { d.Title = p.Title; d.Left = p.Left; d.Top = p.Top; d.Width = p.Width; d.Height = p.Height; d.Pinned = p.Pinned; d.Maximized = p.Maximized; d.Cat = p.Cat; d.Opacity = p.Opacity; d.AutoUpdate = p.AutoUpdate; d.Background = p.Background; d.AutoStart = p.AutoStart; d.People = p.People; d.Todo = p.Todo; d.TodoShown = p.TodoShown; d.Lunch = p.Lunch; d.LunchRoom = p.LunchRoom; d.Coffee = p.Coffee; d.Study = p.Study; d.NoteShare = p.NoteShare; d.Mono = p.Mono; d.Me = p.Me; d.MeAsked = p.MeAsked; }
+                if (p != null) { d.Title = p.Title; d.Left = p.Left; d.Top = p.Top; d.Width = p.Width; d.Height = p.Height; d.Pinned = p.Pinned; d.Maximized = p.Maximized; d.Cat = p.Cat; d.Opacity = p.Opacity; d.AutoUpdate = p.AutoUpdate; d.Background = p.Background; d.AutoStart = p.AutoStart; d.People = p.People; d.Todo = p.Todo; d.TodoShown = p.TodoShown; d.Lunch = p.Lunch; d.LunchRoom = p.LunchRoom; d.Coffee = p.Coffee; d.Study = p.Study; d.NoteShare = p.NoteShare; d.NoteKey = p.NoteKey; d.Mono = p.Mono; d.Me = p.Me; d.MeAsked = p.MeAsked; }
                 p = d;
             }
             Plan = p;
@@ -5468,7 +5601,16 @@ namespace HaemaPlan
             if (snapshotPath == null) Store.KeepStarter();
             Plan team = Store.Starter();
             if (team == null) return;
-            if (Notes.IsWeb(team.NoteShare) && !Notes.IsWeb(Plan.NoteShare)) { Plan.NoteShare = team.NoteShare; Save(); }
+            if (team.NoteShare.Length == 0) return;
+            bool teamFolder = !Notes.IsWeb(team.NoteShare) && team.NoteKey.Length > 0;
+            bool adopt = Plan.NoteShare.Length == 0
+                || (teamFolder && (Plan.NoteKey != team.NoteKey || Plan.NoteShare != team.NoteShare))     // the team moved its notes to a server folder
+                || (Notes.IsWeb(team.NoteShare) && !Notes.IsWeb(Plan.NoteShare) && Plan.NoteKey.Length == 0);
+            if (!adopt) return;
+            Plan.NoteShare = team.NoteShare;
+            Plan.NoteKey = team.NoteKey;
+            Notes.Key = Plan.NoteKey;
+            Save();
         }
 
         // ---------------------------------------------------------- notes on the characters
@@ -5523,6 +5665,11 @@ namespace HaemaPlan
             if (noteReading) return;
             noteReading = true;
             string path = NotePath;
+            if (noteTimer != null)
+            {
+                TimeSpan every = TimeSpan.FromSeconds(Notes.IsWeb(Plan.NoteShare) ? 60 : 3);
+                if (noteTimer.Interval != every) noteTimer.Interval = every;
+            }
             ThreadPool.QueueUserWorkItem(delegate
             {
                 Dictionary<string, string> got = null;
@@ -6479,6 +6626,36 @@ namespace HaemaPlan
                     if (Store.Load().NoteShare != Plan.NoteShare) throw new Exception("noteShare round trip");
                 }
                 finally { Store.FilePath = keep; Plan.NoteShare = shareWas; }
+                // with a key: one encrypted file a day, nothing readable in it, the day before swept away
+                string keyWas = Notes.Key;
+                try
+                {
+                    Notes.Key = "시험용 열쇠 123";
+                    DateTime today = new DateTime(2026, 12, 11, 23, 59, 0), tomorrow = today.AddMinutes(2);
+                    string sp = Notes.PathFor(share, today);
+                    if (!sp.EndsWith("haemaplan-notes-20261211.dat")) throw new Exception("day file " + sp);
+                    Notes.Write(sp, a, "비밀 이야기", t0);
+                    Notes.Write(sp, b, "점심 뭐 먹지", t0);
+                    byte[] raw = File.ReadAllBytes(sp);
+                    if (Encoding.UTF8.GetString(raw).Contains("비밀") || Encoding.UTF8.GetString(raw).Contains(a)) throw new Exception("readable in the file");
+                    Dictionary<string, string> sg = Notes.Read(sp, t0.AddMinutes(10));
+                    if (sg[a] != "비밀 이야기" || (a != b && sg[b] != "점심 뭐 먹지")) throw new Exception("sealed read back");
+                    string keyRight = Notes.Key;
+                    Notes.Key = "다른 열쇠";
+                    bool refusedKey = false;
+                    try { Notes.Read(sp, t0); } catch { refusedKey = true; }
+                    Notes.Key = keyRight;
+                    if (!refusedKey) throw new Exception("opened with another key");
+                    string np = Notes.PathFor(share, tomorrow);
+                    if (Notes.Read(np, t0).Count != 0) throw new Exception("yesterday's notes after midnight");
+                    Notes.Write(np, a, "새 날", t0);
+                    if (File.Exists(sp) || !File.Exists(np)) throw new Exception("the day before was not deleted");
+                    // two launchers writing at the same moment: both notes stay
+                    var tasks = Enumerable.Range(0, 6).Select(i => System.Threading.Tasks.Task.Factory.StartNew(() => Notes.Write(np, "사람" + i, "동시에 " + i, t0))).ToArray();
+                    System.Threading.Tasks.Task.WaitAll(tasks);
+                    if (Notes.Read(np, t0).Count != 7) throw new Exception("writes at once lost some: " + Notes.Read(np, t0).Count);
+                }
+                finally { Notes.Key = keyWas; }
                 // a web app's answer
                 Dictionary<string, string> web = Notes.ParseWeb("{\"" + a + "\": \"안녕하세요\", \"빈칸\": \"\"}");
                 if (web.Count != 1 || web[a] != "안녕하세요") throw new Exception("web answer");
@@ -7029,7 +7206,7 @@ namespace HaemaPlan
             m.Closed += delegate { if (Plan.Opacity != opacityBefore) Save(); };
             m.Items.Add(new Separator());
             m.Items.Add(MI("설정 파일 열기 (plan.json)", delegate { Save(); try { Process.Start("notepad.exe", "\"" + Store.FilePath + "\""); } catch { } }));
-            m.Items.Add(MI("설정 파일 다시 읽기", delegate { loadError = null; LoadPlan(); Tone.Mono = Plan.Mono; root.Background = PaperBrush(); Rebuild(); ApplyCat(); ApplyPeople(); ApplyTodo(); ApplyOpacity(); SetStatus(loadError == null ? "다시 읽었어요" : "plan.json을 읽지 못했어요: " + loadError); }));
+            m.Items.Add(MI("설정 파일 다시 읽기", delegate { loadError = null; LoadPlan(); Tone.Mono = Plan.Mono; Notes.Key = Plan.NoteKey; root.Background = PaperBrush(); Rebuild(); ApplyCat(); ApplyPeople(); ApplyTodo(); ApplyOpacity(); SetStatus(loadError == null ? "다시 읽었어요" : "plan.json을 읽지 못했어요: " + loadError); }));
             m.Items.Add(new Separator());
             m.Items.Add(MI("업데이트 확인  ·  지금 " + Updater.Text(Updater.Current) + (Updater.IsDev ? " (개발판)" : ""), delegate { CheckUpdate(true); }));
             MenuItem ua = MI("새 버전이 올라오면 알려주기", delegate { Plan.AutoUpdate = !Plan.AutoUpdate; Save(); });
