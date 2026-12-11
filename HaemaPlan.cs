@@ -3005,8 +3005,18 @@ namespace HaemaPlan
         }
 
         // "now", for a look at it
-        public void Force(int kind, double minutes) { forcedKind = kind; lunchForced = DateTime.Now.AddMinutes(minutes); }
+        // The time counts from the moment everybody has sat down (walking over takes a minute or so); if somebody
+        // never gets there, it ends anyway once GatherMax minutes are up.
+        public const double GatherMax = 4;
+        double forceStay;
+        public void Force(int kind, double minutes)
+        {
+            forcedKind = kind;
+            forceStay = minutes > 0 ? minutes : 0;
+            lunchForced = minutes > 0 ? DateTime.Now.AddMinutes(GatherMax + minutes) : DateTime.MinValue;
+        }
         public void ForceLunch(double minutes) { Force(Gather.Meal, minutes); }
+        public bool ForcedNow { get { return DateTime.Now < lunchForced; } }
 
         // for a still picture: everybody at the table, or back at work
         public void ShowLunch(bool on, int kind = Gather.Meal)
@@ -3078,6 +3088,11 @@ namespace HaemaPlan
             if (!Active || Sims.Count == 0) return false;
             bool moving = false, anyone = false;
             int kind = GatherNow(clock);
+            if (forceStay > 0 && clock < lunchForced && Sims.All(x => x.AtTable))
+            {
+                lunchForced = clock.AddMinutes(forceStay);       // everybody is seated: from now on
+                forceStay = 0;
+            }
             bool lunch = kind != Gather.None;
             if (lunch) tableKind = kind;
             Talk(Math.Min(dt, 0.1), kind);
@@ -5776,6 +5791,29 @@ namespace HaemaPlan
                     find(menu.Items, "지금 스터디해 보기").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
                     if (people.GatherNow(DateTime.Now) != Gather.Study) throw new Exception("'study now' from the menu");
                     people.Force(Gather.Meal, -1);
+                    if (people.ForcedNow) throw new Exception("could not end a forced gathering");
+                }
+                {
+                    var folk2 = new List<Person> { new Person { Name = "가" }, new Person { Name = "나", Hair = "bob" }, new Person { Name = "다", Hair = "long" } };
+                    var lay = new PeopleLayer { Active = true };
+                    lay.SetPeople(folk2, 61);
+                    lay.SetMap(cat.Map);
+                    lay.SetLunch("", "");
+                    lay.Force(Gather.Study, 5);
+                    DateTime t0 = DateTime.Now, clock = t0;
+                    double seatedAt = -1, upAt = -1;
+                    for (int i = 0; i < 15 * 60 * 20; i++)
+                    {
+                        lay.Tick(0.05, false, clock);
+                        bool all = lay.Sims.All(x => x.AtTable), any = lay.Sims.Any(x => x.AtLunch);
+                        double sec = (clock - t0).TotalSeconds;
+                        if (seatedAt < 0 && all) seatedAt = sec;
+                        if (seatedAt >= 0 && upAt < 0 && !all) upAt = sec;
+                        if (upAt >= 0 && !any) break;
+                        clock = clock.AddSeconds(0.05);
+                    }
+                    log.AppendLine("     study now: all seated after " + (int)seatedAt + " s, first one up " + (int)(upAt - seatedAt) + " s later");
+                    if (seatedAt < 0 || upAt < 0 || upAt - seatedAt < 5 * 60 - 2 || upAt - seatedAt > 5 * 60 + 5) throw new Exception("'study now' should keep them seated 5 minutes: " + seatedAt + " / " + upAt);
                 }
                 string keep = Store.FilePath;
                 bool coffeeWas = Plan.Coffee, studyWas = Plan.Study;
@@ -6233,7 +6271,7 @@ namespace HaemaPlan
             int lunchA, lunchB;
             bool hasLunch = LunchSpot.ParseSpan(Plan.Lunch, out lunchA, out lunchB);
             ppl.Items.Add(MI("같이 점심 먹는 시간…  ·  " + (hasLunch ? LunchSpot.TimeText(lunchA) + "~" + LunchSpot.TimeText(lunchB) : "없음"), delegate { EditLunch(); }));
-            MenuItem eatNow = MI("지금 모여서 먹어 보기 (1분)", delegate { people.ForceLunch(1); SetStatus("다 같이 식탁으로 모여요  ·  1분 뒤에 자리로 돌아가요"); });
+            MenuItem eatNow = MI("지금 모여서 먹어 보기 (5분)", delegate { people.ForceLunch(5); SetStatus("다 같이 식탁으로 모여요  ·  다 앉고 5분 뒤에 자리로 돌아가요"); });
             eatNow.IsEnabled = Plan.People.Count > 0;
             ppl.Items.Add(eatNow);
             MenuItem study = MI("목요일 점심시간에는 밥 대신 스터디", delegate
@@ -6246,7 +6284,7 @@ namespace HaemaPlan
             });
             study.IsChecked = Plan.Study;
             ppl.Items.Add(study);
-            MenuItem studyNow = MI("지금 스터디해 보기 (1분)", delegate { people.Force(Gather.Study, 1); SetStatus("다 같이 책을 들고 모여요  ·  1분 뒤에 자리로 돌아가요"); });
+            MenuItem studyNow = MI("지금 스터디해 보기 (5분)", delegate { people.Force(Gather.Study, 5); SetStatus("다 같이 책을 들고 모여요  ·  다 앉고 5분 뒤에 자리로 돌아가요"); });
             studyNow.IsEnabled = Plan.People.Count > 0;
             ppl.Items.Add(studyNow);
             string coffeeToday = Gather.CoffeeText(DateTime.Now, hasLunch ? lunchA : -1, hasLunch ? lunchB : -1);
@@ -6259,7 +6297,7 @@ namespace HaemaPlan
             });
             coffee.IsChecked = Plan.Coffee;
             ppl.Items.Add(coffee);
-            MenuItem coffeeNow = MI("지금 커피타임 갖기 (1분)", delegate { people.Force(Gather.Coffee, 1); SetStatus("다 같이 모여서 커피를 마시며 얘기해요  ·  1분 뒤에 자리로 돌아가요"); });
+            MenuItem coffeeNow = MI("지금 커피타임 갖기 (5분)", delegate { people.Force(Gather.Coffee, 5); SetStatus("다 같이 모여서 커피를 마시며 얘기해요  ·  다 앉고 5분 뒤에 자리로 돌아가요"); });
             coffeeNow.IsEnabled = Plan.People.Count > 0;
             ppl.Items.Add(coffeeNow);
             ppl.Items.Add(new Separator());
