@@ -66,6 +66,7 @@ namespace HaemaPlan
         public double Opacity = 1.0;
         public bool Background = true, AutoStart;
         public string Lunch = "", LunchRoom = "";       // "11:30-12:00": everybody eats together then; the room is chosen when empty
+        public string NoteShare = "";                   // a folder everybody can reach (a server share): the notes on the characters are kept there for all to see
         public bool Coffee = true, Study = true;        // coffee together now and then (more often on Wednesdays and Thursdays); on Thursdays the lunch hour is a study group
         public List<Person> People = new List<Person>();
         public List<Todo> Todo = new List<Todo>();
@@ -129,6 +130,7 @@ namespace HaemaPlan
             p.Lunch = S(root, "lunch", "").Trim();
             p.LunchRoom = S(root, "lunchRoom", "").Trim();
             p.Coffee = B(root, "coffeeTime", true);
+            p.NoteShare = S(root, "noteShare", "").Trim();
             p.Study = B(root, "thursdayStudy", true);
             foreach (object po in A(root, "people"))
             {
@@ -235,6 +237,7 @@ namespace HaemaPlan
             sb.Append("  \"autoStart\": ").Append(p.AutoStart ? "true" : "false").Append(",\n");
             sb.Append("  \"lunch\": ").Append(Q(p.Lunch)).Append(",\n");
             sb.Append("  \"lunchRoom\": ").Append(Q(p.LunchRoom)).Append(",\n");
+            sb.Append("  \"noteShare\": ").Append(Q(p.NoteShare)).Append(",\n");
             sb.Append("  \"coffeeTime\": ").Append(p.Coffee ? "true" : "false").Append(",\n");
             sb.Append("  \"thursdayStudy\": ").Append(p.Study ? "true" : "false").Append(",\n");
             sb.Append("  \"people\": [");
@@ -1859,7 +1862,8 @@ namespace HaemaPlan
             Ember = Ui.B(Ui.C(0xF0703A)), Bag = Ui.B(Ui.C(0xF6D36B)), BagLid = Ui.B(Ui.C(0xFBE7A3)), Coffee = Ui.B(Ui.C(0x7A5236));
         static readonly Pen ChairEdge = Ui.P(Ui.C(0xA99F92), 0.8), Glass = Ui.P(Ui.C(0x1E1B1A), 1.5), GlassThin = Ui.P(Ui.C(0x1E1B1A), 0.8), Part = Ui.P(Ui.C(0x5E524C), 0.8),
             TagEdge = Ui.P(Ui.Line, 1), Cig = Ui.P(Colors.White, 1.5), Stick = Ui.P(Ui.C(0x8A6A4A), 0.8), BagEdge = Ui.P(Ui.C(0xC79A2C), 0.9), Strap = Ui.P(Ui.C(0xC79A2C), 1.3), CupEdge = Ui.P(Ui.C(0xA99F92), 0.7),
-            PenBody = Ui.P(Ui.C(0x2F3B5C), 1.4);
+            PenBody = Ui.P(Ui.C(0x2F3B5C), 1.4), NoteEdge = Ui.P(Ui.C(0xE0B53C), 1.1);
+        static readonly Brush NoteBack = Ui.B(Ui.C(0xFFF1A8));
 
         public static readonly string[] ColorNames = { "흰색", "검정", "남색", "회색", "베이지", "카키", "빨강", "분홍", "하늘", "갈색" };
         static readonly uint[] ColorValues = { 0xFAFAF6, 0x2B2B2E, 0x2F3B5C, 0x8E9096, 0xD9C7A6, 0x6F7550, 0xC8463C, 0xF0B6C4, 0x9CC3E6, 0x7A5A44 };
@@ -1887,7 +1891,7 @@ namespace HaemaPlan
         //       7 at the table with a coffee (talking, when there is something to say), 8 at the table with a book and a pen
         // doing: the break under way ("smoke", "coffee", "walk", "cat"), or empty
         // tagAbove: the name goes above the head (for somebody whose food is below them on the screen)
-        public static void Draw(DrawingContext dc, Point pos, double heading, Person who, int pose, double gait, double anim, double scale, string say, string doing, bool tagAbove = false)
+        public static void Draw(DrawingContext dc, Point pos, double heading, Person who, int pose, double gait, double anim, double scale, string say, string doing, bool tagAbove = false, bool note = false)
         {
             Color topC = TopColor(who);
             bool vest = who.Outfit == "vest", puffy = vest || who.Outfit == "padding";
@@ -2091,7 +2095,7 @@ namespace HaemaPlan
             {
                 FormattedText ft = Ui.Text(say, Ui.Head, 10.5, FontWeights.Bold, Ui.B(Ui.Ink));
                 var box = new Rect(12, tagAbove ? -64 : -42, Math.Round(ft.Width + 14), Math.Round(ft.Height + 8));
-                dc.DrawRoundedRectangle(Brushes.White, TagEdge, box, 9, 9);
+                dc.DrawRoundedRectangle(note ? NoteBack : Brushes.White, note ? NoteEdge : TagEdge, box, 9, 9);
                 dc.DrawText(ft, new Point(box.X + 7, box.Y + 4));
             }
             dc.Pop();
@@ -2146,6 +2150,67 @@ namespace HaemaPlan
             var enc = new PngBitmapEncoder();
             enc.Frames.Add(BitmapFrame.Create(rtb));
             using (var fs = File.Create(path)) enc.Save(fs);
+        }
+    }
+
+    // A word somebody left on a character: it floats over their head for an hour. Kept in one small text file, in a
+    // shared folder when there is one (then every launcher that reads the same folder shows it), else next to plan.json.
+    // One line per note: name, tab, the end time (UTC ticks), tab, the words.
+    static class Notes
+    {
+        public const string FileName = "haemaplan-notes.txt";
+        public const int MaxLength = 40;
+        public const double Hours = 1;
+
+        public static string PathFor(string share)
+        {
+            if (!string.IsNullOrWhiteSpace(share)) return IOPath.Combine(Environment.ExpandEnvironmentVariables(share.Trim()), FileName);
+            return IOPath.Combine(IOPath.GetDirectoryName(IOPath.GetFullPath(Store.FilePath)), FileName);
+        }
+
+        public static string Clean(string text)
+        {
+            string t = (text ?? "").Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ').Trim();
+            return t.Length > MaxLength ? t.Substring(0, MaxLength) : t;
+        }
+
+        // the notes still showing at that moment (UTC), by name
+        public static Dictionary<string, string> Read(string path, DateTime utcNow)
+        {
+            var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (!File.Exists(path)) return d;
+            foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
+            {
+                string[] p = line.Split('\t');
+                long ticks;
+                if (p.Length < 3 || !long.TryParse(p[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out ticks)) continue;
+                if (ticks <= utcNow.Ticks || p[0].Trim().Length == 0) continue;
+                d[p[0].Trim()] = Clean(string.Join(" ", p.Skip(2)));
+            }
+            return d;
+        }
+
+        // puts a note on somebody (empty text: takes it off), keeping everybody else's
+        public static void Write(string path, string name, string text, DateTime utcNow)
+        {
+            string dir = IOPath.GetDirectoryName(path);
+            if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            var keep = new List<string>();
+            if (File.Exists(path))
+                foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
+                {
+                    string[] p = line.Split('\t');
+                    long ticks;
+                    if (p.Length < 3 || !long.TryParse(p[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out ticks) || ticks <= utcNow.Ticks) continue;
+                    if (string.Equals(p[0].Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase)) continue;
+                    keep.Add(line);
+                }
+            text = Clean(text);
+            if (text.Length > 0) keep.Add(name.Trim() + "\t" + utcNow.AddHours(Hours).Ticks.ToString(CultureInfo.InvariantCulture) + "\t" + text);
+            string temp = path + "." + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp";
+            File.WriteAllLines(temp, keep, new UTF8Encoding(false));
+            try { File.Copy(temp, path, true); }
+            finally { try { File.Delete(temp); } catch { } }
         }
     }
 
@@ -2600,14 +2665,38 @@ namespace HaemaPlan
             return list;
         }
 
-        // breaks come round by the clock: with 60 and 5 that is ten to the hour until five to
+        // Breaks come round by the clock. About one round in four everybody keeps the usual time (with 60 and 5: ten
+        // to the hour until five to), so those who go out together now and then do; the other rounds each person goes
+        // at a time of their own, so nobody trails after somebody else all day. It follows from the date, the round
+        // and the name: every launcher shows the same.
         static bool Window(Person w, DateTime now)
         {
             if (w.BreakFor <= 0) return false;
             double every = Math.Max(1, w.BreakEvery), length = Math.Min(w.BreakFor, every * 0.9);
-            double start = Math.Min(every * 5 / 6, every - length);
-            double m = now.TimeOfDay.TotalMinutes % every;
+            double usual = Math.Min(every * 5 / 6, every - length);
+            double total = now.TimeOfDay.TotalMinutes;
+            long round = (long)Math.Floor(total / every);
+            long day = now.Year * 372 + now.Month * 31 + now.Day;
+            bool together = Mix(day * 1000 + round, 0) % 4 == 0;
+            double start = usual;
+            if (!together)
+            {
+                uint name = 2166136261;
+                foreach (char c in w.Name ?? "") name = (name ^ c) * 16777619;
+                start = (Mix(day * 1000 + round, name) % 1000) / 1000.0 * (every - length);
+            }
+            double m = total - round * every;
             return m >= start && m < start + length;
+        }
+
+        static uint Mix(long a, uint b)
+        {
+            unchecked
+            {
+                ulong x = (ulong)a * 0x9E3779B97F4A7C15UL ^ b * 0xC2B2AE3D27D4EB4FUL;
+                x ^= x >> 31; x *= 0xBF58476D1CE4E5B9UL; x ^= x >> 27;
+                return (uint)(x >> 16);
+            }
         }
         public static bool InBreak(Person w, DateTime now) { return Kinds(w).Count > 0 && Window(w, now); }
 
@@ -2645,12 +2734,22 @@ namespace HaemaPlan
             return a;
         }
         void Turn(double want, double dt) { Heading = Norm(Heading + Store.Clamp(Norm(want - Heading), -5 * dt, 5 * dt)); }
-        Point Seat(CatMap map) { Point p = map.Seats[home]; return new Point(Math.Max(map.Rooms[home].Left, p.X - 34 * Rank), p.Y); }
+        // one desk each: side by side from the left along the bottom wall, a second row above when the room is full
+        public const double DeskPitch = 64, DeskRow = 58;
+        Point Seat(CatMap map)
+        {
+            Point p = map.Seats[home];
+            Rect r = map.Rooms[home];
+            int per = Math.Max(1, (int)((r.Right - 120 - p.X) / DeskPitch) + 1);
+            return new Point(p.X + DeskPitch * (Rank % per), Math.Max(r.Top + 20, p.Y - DeskRow * (Rank / per)));
+        }
+        public Point Desk(CatMap map) { return Seat(map); }
         public const double OutGap = 62;        // between people standing outside
         Point OutSpot(CatMap map) { Point o = map.Outside; return new Point(o.X, o.Y - OutGap * OutRank); }
         void Speak(string text) { Say = text; SayT = 2.6; }
         bool Wanders { get { return Who.Habit == "wander"; } }
-        double DeskTime() { return Wanders ? 3 + rnd.NextDouble() * 6 : 20 + rnd.NextDouble() * 45; }
+        // mostly at work: those with a desk get up every five to twelve minutes, even the one who likes to wander sits a while
+        double DeskTime() { return Wanders ? 40 + rnd.NextDouble() * 80 : 300 + rnd.NextDouble() * 420; }
 
         public void Settle(CatMap map)
         {
@@ -2677,7 +2776,7 @@ namespace HaemaPlan
             Pos = Seat(map);
             Heading = 0;
             t = 0;
-            dur = Wanders ? 3 + rnd.NextDouble() * 5 : 12 + rnd.NextDouble() * 30;
+            dur = Wanders ? 20 + rnd.NextDouble() * 40 : 60 + rnd.NextDouble() * 180;
         }
 
         void SetPath(List<Point> way, int to, Mode after)
@@ -2826,7 +2925,7 @@ namespace HaemaPlan
                     if (wasOut) { wasOut = false; Speak("복귀!"); }
                     break;
                 case Mode.Visit:
-                    dur = Wanders ? 2.5 + rnd.NextDouble() * 6 : 4 + rnd.NextDouble() * 8;
+                    dur = Wanders ? 6 + rnd.NextDouble() * 9 : 8 + rnd.NextDouble() * 12;
                     if (rnd.NextDouble() < 0.14) Speak(Who.Item == "lunchbag" ? "도시락~♪" : "안녕하세요~");
                     break;
                 case Mode.Sip:
@@ -2889,8 +2988,8 @@ namespace HaemaPlan
                     }
                     else if (t >= dur)
                     {
-                        // from the desk: off on a round of one to three rooms; someone who wanders hardly ever goes back
-                        if (mode == Mode.Desk || (Wanders ? rnd.NextDouble() < 0.75 : hops < 3 && rnd.NextDouble() < 0.55)) Stroll(map);
+                        // from the desk: a look into another room and back (the one who wanders may go on to one or two more)
+                        if (mode == Mode.Desk || (Wanders ? hops < 3 && rnd.NextDouble() < 0.5 : hops < 2 && rnd.NextDouble() < 0.25)) Stroll(map);
                         else GoHome(map, Mode.Desk);
                     }
                     break;
@@ -3119,10 +3218,48 @@ namespace HaemaPlan
         {
             if (Map == null || !Map.Valid) return;
             foreach (PersonSim s in Sims) s.Settle(Map);
+            foreach (PersonSim s in Sims) DrawDesk(dc, s.Desk(Map), s.Index);
             if (Lunch != null) Lunch.Draw(dc, tableShow, steam, tableKind);
             foreach (PersonSim s in Sims.OrderBy(x => x.Pos.Y))
-                PersonArt.Draw(dc, s.Pos, s.Heading, s.Who, s.Pose, s.Gait, s.Anim + s.Index * 1.3, Scale, s.SayT > 0 ? s.Say : null,
-                    s.Pose == 8 && s.Index % 3 == 1 ? "type" : s.Doing, s.Pose >= 6 && s.Heading > 0);        // at the study group every third place has a laptop
+            {
+                string note = null;
+                if (s.SayT <= 0 && s.Who.Name != null) Notes.TryGetValue(s.Who.Name.Trim(), out note);
+                PersonArt.Draw(dc, s.Pos, s.Heading, s.Who, s.Pose, s.Gait, s.Anim + s.Index * 1.3, Scale, s.SayT > 0 ? s.Say : note,
+                    s.Pose == 8 && s.Index % 3 == 1 ? "type" : s.Doing, s.Pose >= 6 && s.Heading > 0, note != null);        // at the study group every third place has a laptop
+            }
+        }
+
+        static readonly Brush DeskTop = Ui.B(Ui.C(0xE9D3B4)), DeskShade = Ui.B(Color.FromArgb(30, 60, 40, 20)), Screen = Ui.B(Ui.C(0x3A3F4B)), ScreenGlow = Ui.B(Ui.C(0x9CC3E6)),
+            Keys = Ui.B(Ui.C(0xF7F5F2)), Mug = Ui.B(Ui.C(0xFFFFFF)), Paper = Ui.B(Ui.C(0xFFFDF6));
+        static readonly Pen DeskEdge = Ui.P(Ui.C(0xC4A57E), 1), KeyEdge = Ui.P(Ui.C(0xBDB5A8), 0.6), MugEdge = Ui.P(Ui.C(0xA99F92), 0.7);
+
+        // a desk in front of the chair (the person faces right, to +x): monitor at the far edge, keyboard, a mug or papers
+        static void DrawDesk(DrawingContext dc, Point seat, int index)
+        {
+            var top = new Rect(seat.X + 11, seat.Y - 19, 22, 38);
+            dc.DrawRoundedRectangle(DeskShade, null, new Rect(top.X + 1.5, top.Y + 2.5, top.Width, top.Height), 3, 3);
+            dc.DrawRoundedRectangle(DeskTop, DeskEdge, top, 3, 3);
+            dc.DrawRoundedRectangle(Screen, null, new Rect(top.Right - 6.5, seat.Y - 12, 4, 24), 1.5, 1.5);
+            dc.DrawRectangle(ScreenGlow, null, new Rect(top.Right - 6.5, seat.Y - 10.5, 1.3, 21));
+            dc.DrawRoundedRectangle(Keys, KeyEdge, new Rect(top.X + 5, seat.Y - 7, 5.5, 14), 1.2, 1.2);
+            if (index % 2 == 0) { dc.DrawEllipse(Mug, MugEdge, new Point(top.X + 9, top.Bottom - 6), 2.8, 2.8); dc.DrawEllipse(Ui.B(Ui.C(0x7A5236)), null, new Point(top.X + 9, top.Bottom - 6), 1.7, 1.7); }
+            else dc.DrawRectangle(Paper, MugEdge, new Rect(top.X + 5, top.Y + 3, 9, 7));
+        }
+
+        // the notes left on people, by name (set by the window)
+        public Dictionary<string, string> Notes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        // whoever is drawn at that point (in this layer's coordinates), or null
+        public PersonSim At(Point p)
+        {
+            PersonSim best = null;
+            double near = 15 * Scale;
+            foreach (PersonSim s in Sims)
+            {
+                double d = (s.Pos - p).Length;
+                if (d < near) { near = d; best = s; }
+            }
+            return best;
         }
     }
 
@@ -4392,7 +4529,7 @@ namespace HaemaPlan
         public static Tile DragTile;
         public const string DragFormat = "HaemaPlan.Tile";
 
-        const string HintText = "폴더를 방으로 끌어다 놓으면 추가돼요   ·   방 이름을 누르면 바꿀 수 있어요   ·   우클릭으로 편집   ·   Ctrl+F 찾기";
+        const string HintText = "폴더를 방으로 끌어다 놓으면 추가돼요   ·   방 이름을 누르면 바꿀 수 있어요   ·   캐릭터를 누르면 한마디   ·   우클릭으로 편집   ·   Ctrl+F 찾기";
         const double HallH = 56, ExtWall = 6, HalfWall = 2, HallWall = 4;
         static readonly string[] DecorKeys = { "desk", "table", "sofa", "shelf", "bed", "plant", "none" };
         static readonly string[] DecorLabels = { "책상", "회의 테이블", "소파", "책장", "침대", "화분", "없음" };
@@ -4936,7 +5073,7 @@ namespace HaemaPlan
                 double w = rv.ActualWidth, h = rv.ActualHeight;
                 m.Rooms.Add(new Rect(rp.X + ch.TL + 15, rp.Y + ch.TT + 15, Math.Max(4, w - ch.TL - ch.TR - 30), Math.Max(4, h - ch.TT - ch.TB - 30)));
                 m.Names.Add(rv.Room.Name);
-                m.Seats.Add(new Point(rp.X + Math.Max(ch.TL + 26, w - ch.TR - 100), rp.Y + Math.Max(ch.TT + 30, h - ch.TB - 30)));
+                m.Seats.Add(new Point(rp.X + ch.TL + 40, rp.Y + Math.Max(ch.TT + 30, h - ch.TB - 34)));
                 m.Floor.Add(rp.Y + rv.TilesBottom);
                 double dx = rp.X + ch.DoorCenter(w);
                 int r = Plan.Rows.IndexOf(rv.Row);
@@ -4993,7 +5130,7 @@ namespace HaemaPlan
             if (p == null || p.Rows.Count == 0)
             {
                 Plan d = Store.Default();
-                if (p != null) { d.Title = p.Title; d.Left = p.Left; d.Top = p.Top; d.Width = p.Width; d.Height = p.Height; d.Pinned = p.Pinned; d.Maximized = p.Maximized; d.Cat = p.Cat; d.Opacity = p.Opacity; d.AutoUpdate = p.AutoUpdate; d.Background = p.Background; d.AutoStart = p.AutoStart; d.People = p.People; d.Todo = p.Todo; d.TodoShown = p.TodoShown; d.Lunch = p.Lunch; d.LunchRoom = p.LunchRoom; d.Coffee = p.Coffee; d.Study = p.Study; }
+                if (p != null) { d.Title = p.Title; d.Left = p.Left; d.Top = p.Top; d.Width = p.Width; d.Height = p.Height; d.Pinned = p.Pinned; d.Maximized = p.Maximized; d.Cat = p.Cat; d.Opacity = p.Opacity; d.AutoUpdate = p.AutoUpdate; d.Background = p.Background; d.AutoStart = p.AutoStart; d.People = p.People; d.Todo = p.Todo; d.TodoShown = p.TodoShown; d.Lunch = p.Lunch; d.LunchRoom = p.LunchRoom; d.Coffee = p.Coffee; d.Study = p.Study; d.NoteShare = p.NoteShare; }
                 p = d;
             }
             Plan = p;
@@ -5071,6 +5208,18 @@ namespace HaemaPlan
         // A click anywhere but in the box a room's name is being typed in keeps what was typed.
         void OnMouseDownAnywhere(object s, MouseButtonEventArgs e)
         {
+            // a click on a character: leave them a word
+            if (e.ChangedButton == MouseButton.Left && e.ClickCount == 1 && people != null && people.Active && !roomViews.Any(v => v.NameEditor != null))
+            {
+                PersonSim who = people.At(e.GetPosition(people));
+                if (who != null)
+                {
+                    e.Handled = true;
+                    Person w = who.Who;
+                    Dispatcher.BeginInvoke(new Action(delegate { WriteNote(w); }));
+                    return;
+                }
+            }
             var source = e.OriginalSource as DependencyObject;
             bool renamed = false;
             foreach (RoomView v in roomViews.ToArray())
@@ -5094,6 +5243,81 @@ namespace HaemaPlan
             for (; d != null; d = d is Visual ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d))
                 if (d == parent) return true;
             return false;
+        }
+
+        // ---------------------------------------------------------- notes on the characters
+        DispatcherTimer noteTimer;
+        bool noteReading;
+        string noteError;
+
+        string NotePath { get { return Notes.PathFor(Plan.NoteShare); } }
+
+        void WriteNote(Person who)
+        {
+            string now;
+            people.Notes.TryGetValue((who.Name ?? "").Trim(), out now);
+            string[] res = FormDialog.Ask(this, who.Name + "에게 한마디  ·  1시간 동안 떠 있어요", new[] { "한마디 (" + Notes.MaxLength + "자까지, 비우면 지워요)" }, new[] { now ?? "" }, -1);
+            if (res == null) return;
+            string text = Notes.Clean(res[0]), path = NotePath, name = who.Name;
+            // show it here at once; the file (perhaps on a server) is written in the background
+            if (text.Length > 0) people.Notes[name.Trim()] = text; else people.Notes.Remove(name.Trim());
+            people.InvalidateVisual();
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string err = null;
+                try { Notes.Write(path, name, text, DateTime.UtcNow); }
+                catch (Exception ex) { err = ex.Message; }
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    if (err != null) SetStatus("한마디를 저장하지 못했어요: " + err);
+                    else SetStatus(text.Length == 0 ? name + "의 한마디를 지웠어요"
+                        : name + "에게 한마디를 남겼어요  ·  1시간 동안 떠 있어요" + (Plan.NoteShare.Length > 0 ? " (같은 폴더를 쓰는 모두에게 보여요)" : ""));
+                }));
+            });
+        }
+
+        // reads the notes file in the background (a server can be slow or away) and shows what is in it
+        void ReadNotes()
+        {
+            if (noteReading) return;
+            noteReading = true;
+            string path = NotePath;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                Dictionary<string, string> got = null;
+                string err = null;
+                try { got = Notes.Read(path, DateTime.UtcNow); }
+                catch (Exception ex) { err = ex.Message; }
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    noteReading = false;
+                    noteError = err;
+                    if (got == null || path != NotePath) return;
+                    people.Notes = got;
+                    people.InvalidateVisual();
+                }));
+            });
+        }
+
+        void StartNotes()
+        {
+            ReadNotes();
+            if (noteTimer != null) return;
+            noteTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+            noteTimer.Tick += delegate { ReadNotes(); };
+            noteTimer.Start();
+        }
+
+        void EditNoteShare()
+        {
+            string[] res = FormDialog.Ask(this, "한마디 공유 폴더", new[] { "모두가 접속하는 서버의 폴더 (비우면 이 PC에만)" }, new[] { Plan.NoteShare }, 0);
+            if (res == null) return;
+            Plan.NoteShare = res[0].Trim();
+            Save();
+            people.Notes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            people.InvalidateVisual();
+            ReadNotes();
+            SetStatus(Plan.NoteShare.Length > 0 ? "한마디를 이 폴더에 두고 같이 봐요: " + Plan.NoteShare : "한마디는 이 PC에만 남아요");
         }
 
         // for the self-test: a click, and a key, the way the handlers get them
@@ -5513,11 +5737,26 @@ namespace HaemaPlan
                 log.AppendLine("     3 h: smoker outside " + (int)outA + " s, walking " + (int)walkA + " s; roamer outside " + (int)outB + " s, walking " + (int)walkB + " s; third one with the cat " + (int)pet + " s, coffee " + (int)sip + " s");
                 if (outA < 3 * 170 || outA > 3 * 300 + 2) throw new Exception("smoke breaks took " + outA + " s");
                 if (outB != 0 || walkB < walkA * 1.2) throw new Exception("roamer");
-                if (walkA < 1500) throw new Exception("the one with a desk hardly goes anywhere: " + walkA + " s");
+                if (walkA < 60 || walkA > 3 * 3600 * 0.25) throw new Exception("the one with a desk walks " + walkA + " s in three hours");
                 if (sip < 200 || sip > 2 * 180 + 4 || pet < 30 || pet > 180 + 4) throw new Exception("cat " + pet + " s, coffee " + sip + " s");
                 if (PersonSim.KindAt(petter, new DateTime(2026, 1, 5, 10, 51, 0)) != "cat" || PersonSim.KindAt(petter, new DateTime(2026, 1, 5, 11, 51, 0)) != "coffee" || PersonSim.KindAt(smoker, now) != "smoke") throw new Exception("turns");
                 if (!seen.Contains("Desk") || !seen.Contains("Walk") || !seen.Contains("Visit")) throw new Exception("modes " + string.Join(",", seen));
-                if (!PersonSim.InBreak(smoker, new DateTime(2026, 1, 5, 14, 52, 0)) || PersonSim.InBreak(smoker, new DateTime(2026, 1, 5, 14, 56, 0)) || PersonSim.InBreak(roamer, new DateTime(2026, 1, 5, 14, 52, 0))) throw new Exception("break clock");
+                // every hour one break of BreakFor minutes, in one piece; the roamer never goes
+                for (int hr = 9; hr < 18; hr++)
+                {
+                    int inside = 0, starts = 0;
+                    bool was = false;
+                    for (int sec = 0; sec < 3600; sec += 15)
+                    {
+                        DateTime at = new DateTime(2026, 1, 5, hr, 0, 0).AddSeconds(sec);
+                        bool on = PersonSim.InBreak(smoker, at);
+                        if (on) inside++;
+                        if (on && !was) starts++;
+                        was = on;
+                        if (PersonSim.InBreak(roamer, at)) throw new Exception("the roamer took a break");
+                    }
+                    if (starts != 1 || inside != 20) throw new Exception("break clock at " + hr + ": " + starts + " breaks, " + inside / 4.0 + " min");
+                }
 
                 string keep = Store.FilePath;
                 try
@@ -5814,6 +6053,28 @@ namespace HaemaPlan
                     }
                     log.AppendLine("     study now: all seated after " + (int)seatedAt + " s, first one up " + (int)(upAt - seatedAt) + " s later");
                     if (seatedAt < 0 || upAt < 0 || upAt - seatedAt < 5 * 60 - 2 || upAt - seatedAt > 5 * 60 + 5) throw new Exception("'study now' should keep them seated 5 minutes: " + seatedAt + " / " + upAt);
+                    // two smokers on the same hourly break go out together now and then, not every time
+                    var one = new Person { Name = "조끼", Break = "smoke", BreakEvery = 60, BreakFor = 5 };
+                    var two = new Person { Name = "파마", Break = "smoke", BreakEvery = 60, BreakFor = 5 };
+                    int hours = 0, both = 0, oneOut = 0, twoOut = 0;
+                    for (int day = 0; day < 20; day++)
+                        for (int hour = 9; hour < 18; hour++)
+                        {
+                            DateTime h0 = new DateTime(2026, 12, 1).AddDays(day).AddHours(hour);
+                            bool a1 = false, a2 = false, same = false;
+                            for (int sec = 0; sec < 3600; sec += 10)
+                            {
+                                bool x1 = PersonSim.InBreak(one, h0.AddSeconds(sec)), x2 = PersonSim.InBreak(two, h0.AddSeconds(sec));
+                                a1 |= x1; a2 |= x2; same |= x1 && x2;
+                            }
+                            hours++;
+                            if (a1) oneOut++;
+                            if (a2) twoOut++;
+                            if (same) both++;
+                        }
+                    log.AppendLine("     two smokers: out together in " + both + " of " + hours + " hours; each went out in " + oneOut + " and " + twoOut);
+                    if (oneOut != hours || twoOut != hours) throw new Exception("a smoker missed a break");
+                    if (both < hours / 6 || both > hours / 2) throw new Exception("out together " + both + " of " + hours);
                 }
                 string keep = Store.FilePath;
                 bool coffeeWas = Plan.Coffee, studyWas = Plan.Study;
@@ -5837,6 +6098,43 @@ namespace HaemaPlan
                     Plan.Study = studyWas;
                     Store.FilePath = keep;
                 }
+            });
+            step("notes", delegate
+            {
+                if (Plan.People.Count == 0 || people.Sims.Count == 0) throw new Exception("needs people");
+                string share = IOPath.Combine(dir, "공유 폴더"), path = Notes.PathFor(share);
+                DateTime t0 = DateTime.UtcNow;
+                string a = Plan.People[0].Name, b = Plan.People[Math.Min(1, Plan.People.Count - 1)].Name;
+                Notes.Write(path, a, "  오늘 야근해요\t ", t0);
+                Notes.Write(path, b, "점심 같이 먹어요", t0);
+                Notes.Write(path, a, "오늘 일찍 퇴근!", t0);        // a second note replaces the first
+                Dictionary<string, string> got = Notes.Read(path, t0.AddMinutes(30));
+                if (got.Count != (a == b ? 1 : 2) || got[a] != "오늘 일찍 퇴근!") throw new Exception("read back: " + string.Join(" | ", got.Select(x => x.Key + "=" + x.Value)));
+                if (Notes.Read(path, t0.AddMinutes(61)).Count != 0) throw new Exception("still showing after an hour");
+                if (Notes.Clean(new string('가', 60)).Length != Notes.MaxLength) throw new Exception("not cut to length");
+                Notes.Write(path, b, "", t0);
+                if (Notes.Read(path, t0.AddMinutes(1)).ContainsKey(b) && a != b) throw new Exception("empty did not take it off");
+                // a click on a character is found, a click beside it is not
+                UpdateLayout();
+                PersonSim first = people.Sims[0];
+                if (people.At(first.Pos) != first || people.At(new Point(first.Pos.X + 40 * PeopleLayer.Scale, first.Pos.Y)) == first) throw new Exception("finding who was clicked");
+                // the picture: the note over the head
+                people.Notes = Notes.Read(path, t0);
+                people.InvalidateVisual();
+                UpdateLayout();
+                SavePng(root, IOPath.Combine(dir, "note.png"));
+                people.Notes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                // the shared folder is kept in plan.json
+                string keep = Store.FilePath, shareWas = Plan.NoteShare;
+                try
+                {
+                    Store.FilePath = IOPath.Combine(dir, "notes-plan.json");
+                    Plan.NoteShare = "\\\\server\\공유\\평면도";
+                    Store.Save(Plan);
+                    if (Store.Load().NoteShare != Plan.NoteShare) throw new Exception("noteShare round trip");
+                }
+                finally { Store.FilePath = keep; Plan.NoteShare = shareWas; }
+                log.AppendLine("     notes in " + path);
             });
             step("starter", delegate
             {
@@ -6263,11 +6561,13 @@ namespace HaemaPlan
                 MenuItem send = MI("지금 쉬러 보내기", delegate { people.ForceBreak(idx); SetStatus(who.Name + " — " + Math.Round(who.BreakFor, 1) + "분 쉬고 와요"); });
                 send.IsEnabled = PersonSim.Kinds(who).Count > 0;
                 pm.Items.Add(send);
+                pm.Items.Add(MI("한마디 남기기… (1시간)", delegate { WriteNote(who); }));
                 pm.Items.Add(MI("수정…", delegate { EditPerson(who); }));
                 pm.Items.Add(MI("삭제", delegate { Plan.People.Remove(who); ApplyPeople(); Save(); }));
                 ppl.Items.Add(pm);
             }
             if (Plan.People.Count > 0) ppl.Items.Add(new Separator());
+            ppl.Items.Add(MI("한마디 공유 폴더…  ·  " + (Plan.NoteShare.Length > 0 ? Esc(Plan.NoteShare) : "이 PC에만") + (noteError != null ? "  (지금 읽을 수 없음)" : ""), delegate { EditNoteShare(); }));
             int lunchA, lunchB;
             bool hasLunch = LunchSpot.ParseSpan(Plan.Lunch, out lunchA, out lunchB);
             ppl.Items.Add(MI("같이 점심 먹는 시간…  ·  " + (hasLunch ? LunchSpot.TimeText(lunchA) + "~" + LunchSpot.TimeText(lunchB) : "없음"), delegate { EditLunch(); }));
@@ -6643,6 +6943,7 @@ namespace HaemaPlan
             updateTimer = new DispatcherTimer { Interval = TimeSpan.FromHours(3) };
             updateTimer.Tick += delegate { if (Plan.AutoUpdate && !Updater.IsDev && pending == null) CheckUpdate(false); };
             updateTimer.Start();
+            StartNotes();
         }
 
         public bool HasTray { get { return tray != null; } }
