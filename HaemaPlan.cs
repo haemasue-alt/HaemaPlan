@@ -5787,7 +5787,7 @@ namespace HaemaPlan
                 Top = Store.Clamp(Plan.Top, vt, Math.Max(vt, vb - 120));
             }
             if ((App.ProbePath != null || App.Quiet) && !Plan.Maximized) ShowActivated = false;
-            if (App.Updated) ShowActivated = false;          // back after an update: not in front of whatever people are working on
+            if (App.Updated && !Plan.Maximized) ShowActivated = false;          // back after an update: not in front of whatever people are working on (Windows will not do that for a maximized window)
 
             root = new Border { Background = PaperBrush(), BorderBrush = Ui.B(Ui.C(0xD8CFC2)), BorderThickness = new Thickness(1) };
             var dock = new DockPanel();
@@ -9077,6 +9077,7 @@ namespace HaemaPlan
             if (WindowState == WindowState.Minimized) WindowState = shown;      // back the way it was, maximized or not
             if (Plan.Hidden) { Plan.Hidden = false; Save(); }
             peeking = true;
+            ShowActivated = true;       // asked for: it may come to the front
             Show();
             Activate();
             Topmost = true;
