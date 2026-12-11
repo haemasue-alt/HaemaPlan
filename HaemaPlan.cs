@@ -65,6 +65,7 @@ namespace HaemaPlan
         public bool Pinned, Maximized, Hidden, Cat = true, AutoUpdate = true;     // Hidden: put away in the notification area
         public double Opacity = 1.0;
         public bool Background = true, AutoStart;
+        public string RideHome = "", RideAt = "", CatName = "";   // somebody goes home at that time on the cat's back; what the cat is called
         public string Visitor = "", VisitTo = "";       // once a day a little visitor drops in on one of the people (a kiss on the cheek, then off again)
         public string Lunch = "", LunchRoom = "";       // "11:30-12:00": everybody eats together then; the room is chosen when empty
         public string Me = "";                          // the character that is me: notes can only be left on that one
@@ -135,6 +136,9 @@ namespace HaemaPlan
             p.AutoStart = B(root, "autoStart", false);
             p.Lunch = S(root, "lunch", "").Trim();
             p.Visitor = S(root, "visitor", "").Trim();
+            p.RideHome = S(root, "rideHome", "").Trim();
+            p.RideAt = S(root, "rideAt", "").Trim();
+            p.CatName = S(root, "catName", "").Trim();
             p.VisitTo = S(root, "visitTo", "").Trim();
             p.LunchRoom = S(root, "lunchRoom", "").Trim();
             p.Coffee = B(root, "coffeeTime", true);
@@ -251,6 +255,9 @@ namespace HaemaPlan
             sb.Append("  \"lunch\": ").Append(Q(p.Lunch)).Append(",\n");
             sb.Append("  \"lunchRoom\": ").Append(Q(p.LunchRoom)).Append(",\n");
             sb.Append("  \"visitor\": ").Append(Q(p.Visitor)).Append(",\n");
+            sb.Append("  \"rideHome\": ").Append(Q(p.RideHome)).Append(",\n");
+            sb.Append("  \"rideAt\": ").Append(Q(p.RideAt)).Append(",\n");
+            sb.Append("  \"catName\": ").Append(Q(p.CatName)).Append(",\n");
             sb.Append("  \"visitTo\": ").Append(Q(p.VisitTo)).Append(",\n");
             sb.Append("  \"me\": ").Append(Q(p.Me)).Append(",\n");
             sb.Append("  \"meAsked\": ").Append(p.MeAsked ? "true" : "false").Append(",\n");
@@ -1488,9 +1495,13 @@ namespace HaemaPlan
 
         // One tick of the window's animation clock. Returns true while the cat is on the move.
         // Sitting, loafing or asleep only the tail and the breathing move, so those are redrawn on the slow frames only.
+        public bool Away;             // carrying somebody home (the people layer draws it then)
+        public void Back() { Away = false; lastSlot = long.MinValue; InvalidateVisual(); }
+
         public bool Tick(double dt, Point? mouse, bool slowFrame)
         {
             if (!Active || !IsVisible) return false;
+            if (Away) { InvalidateVisual(); return false; }
             Step(dt, mouse);
             bool busy = mode == Mode.Walk || mode == Mode.Stretch || mode == Mode.Groom || mode == Mode.Belly || sayT > 0 || watchNow || petT > 0 || loveT > 0
                 || (sunShow > 0.01 && sunShow < 0.99);
@@ -2066,7 +2077,7 @@ namespace HaemaPlan
 
         protected override void OnRender(DrawingContext dc)
         {
-            if (Map == null || !Map.Valid) return;
+            if (Map == null || !Map.Valid || Away) return;
             if (sunShow > 0.01 && sunAt >= 0 && sunAt < Map.Suns.Count) DrawSun(dc, Map.SunWin[sunAt], Map.SunDir[sunAt], Map.SunLen[sunAt], sunShow);
             CatPose pose = mode == Mode.Walk ? CatPose.Walk : mode == Mode.Sit ? CatPose.Sit : mode == Mode.Groom ? CatPose.Groom
                 : mode == Mode.Loaf ? CatPose.Loaf : mode == Mode.Sleep ? CatPose.Sleep : mode == Mode.Belly ? CatPose.Belly
@@ -3512,6 +3523,7 @@ namespace HaemaPlan
         Point OutSpot(CatMap map) { Point o = map.SmokeSpot; return new Point(o.X - OutGap * 0.6 * OutRank, o.Y); }
         void Speak(string text) { Say = text; SayT = 2.6; }
         public void SayNow(string text, double seconds) { Say = text; SayT = seconds; }
+        public bool Gone;             // gone home for the day
         bool Wanders { get { return Who.Habit == "wander"; } }
         // mostly at work: those with a desk get up every five to twelve minutes, even the one who likes to wander sits a while
         double DeskTime() { return Wanders ? 40 + rnd.NextDouble() * 80 : 300 + rnd.NextDouble() * 420; }
@@ -3999,6 +4011,7 @@ namespace HaemaPlan
             Talk(Math.Min(dt, 0.1), kind);
             foreach (PersonSim s in Sims)
             {
+                if (s.Gone) continue;
                 if (lunch) s.Meet = kind;
                 s.Step(dt, clock, Map, Cat, lunch);
                 if (s.Moving || s.SayT > 0) moving = true;
@@ -4013,8 +4026,119 @@ namespace HaemaPlan
             }
             steam += d;
             if (StepVisit(d, clock)) moving = true;
+            if (StepRide(d, clock)) moving = true;
             if (moving || slowFrame) InvalidateVisual();
             return moving;
+        }
+
+        // ------------------------------------------------ home on the cat's back
+        // At the time set, the cat comes to that person, they climb on its back and it carries them out of the
+        // entrance; they are gone for the rest of the day (the same on every screen: it goes by the clock).
+        public string RideName = "", CatName = "";
+        public int RideMinute = -1;
+        int ridePhase;              // 0 nothing, 1 the cat comes, 2 climbing on, 3 riding out
+        Point ridePos;
+        double rideHeading, rideGait, rideT, rideTail;
+        List<Point> ridePath = new List<Point>();
+        DateTime rideDay = DateTime.MinValue, rideForced = DateTime.MinValue, rideBackAt = DateTime.MinValue;
+        string rideSay;
+        double rideSayT;
+        public int RidePhase { get { return ridePhase; } }
+        public void ForceRide() { rideForced = DateTime.Now; }
+
+        PersonSim Rider()
+        {
+            string n = (RideName ?? "").Trim();
+            return n.Length == 0 ? null : Sims.FirstOrDefault(x => string.Equals((x.Who.Name ?? "").Trim(), n, StringComparison.OrdinalIgnoreCase));
+        }
+
+        bool StepRide(double dt, DateTime clock)
+        {
+            PersonSim rider = Rider();
+            if (rider == null || Map == null || !Map.Valid || Cat == null) { ridePhase = 0; return false; }
+            double m = clock.TimeOfDay.TotalMinutes;
+            if (rideSayT > 0) rideSayT -= dt;
+            rideTail += dt * 2.5;
+            if (ridePhase == 0)
+            {
+                // a test ride ("now"): back at the desk a minute later
+                if (rideBackAt != DateTime.MinValue && clock >= rideBackAt) { rideBackAt = DateTime.MinValue; rider.Gone = false; rider.Reset(); }
+                bool forced = rideForced != DateTime.MinValue;
+                bool due = RideMinute >= 0 && rideDay.Date != clock.Date && m >= RideMinute && m < RideMinute + 2;
+                // started after the ride: already gone; before it (a new day): here
+                if (!forced && !due)
+                {
+                    bool after = RideMinute >= 0 && m >= RideMinute + 2;
+                    if (rideBackAt == DateTime.MinValue && rider.Gone != after) { rider.Gone = after; if (!after) rider.Reset(); }
+                    return false;
+                }
+                if (!forced && rider.Gone) return false;
+                rideForced = DateTime.MinValue;
+                if (forced) rideBackAt = clock.AddMinutes(2);
+                rideDay = clock;
+                Cat.Away = true;
+                int from = Cat.RoomAt();
+                ridePos = Cat.Pos;
+                int to = rider.RoomNow;
+                ridePath = from >= 0 ? Map.Way(from, to, rider.Pos) : Map.WayToLane(to, Map.Lane[to], ridePos);
+                if (from < 0) { ridePath.Reverse(); }
+                ridePhase = 1;
+                rider.SayNow((CatName.Length > 0 ? CatName : "야옹아") + "~ 퇴근하자!", 3);
+                return true;
+            }
+            if (ridePhase == 1)
+            {
+                Vector to = rider.Pos - ridePos;
+                if (ridePath.Count > 0 && (ridePath[0] - ridePos).Length < 2.5) ridePath.RemoveAt(0);
+                if (ridePath.Count == 0 && to.Length < 6) { ridePhase = 2; rideT = 0; rideSay = "야옹!"; rideSayT = 1.6; return true; }
+                RideWalk(ridePath.Count > 0 ? ridePath[0] : rider.Pos, dt, 46);
+                return true;
+            }
+            if (ridePhase == 2)
+            {
+                rideT += dt;
+                if (rideT > 1.6)
+                {
+                    ridePhase = 3;
+                    rider.Gone = true;
+                    ridePath = Map.WayOut(rider.RoomNow, Map.Outside);
+                    ridePath.Add(new Point(Map.Outside.X - 60, Map.Outside.Y));
+                    rideSay = "퇴근~!"; rideSayT = 2.4;
+                }
+                return true;
+            }
+            // out of the door and away
+            if (ridePath.Count > 0 && (ridePath[0] - ridePos).Length < 2.5) ridePath.RemoveAt(0);
+            if (ridePath.Count == 0) { ridePhase = 0; Cat.Back(); return true; }
+            RideWalk(ridePath[0], dt, 70);
+            return true;
+        }
+
+        void RideWalk(Point to, double dt, double speed)
+        {
+            Vector d = to - ridePos;
+            double dist = d.Length, step = Math.Min(speed * dt, dist);
+            if (dist < 0.01) return;
+            rideHeading = Math.Atan2(d.Y, d.X);
+            ridePos = new Point(ridePos.X + d.X / dist * step, ridePos.Y + d.Y / dist * step);
+            rideGait += step * 0.25;
+        }
+
+        void DrawRide(DrawingContext dc)
+        {
+            if (ridePhase == 0) return;
+            PersonSim rider = Rider();
+            CatArt.Draw(dc, ridePos, rideHeading, ridePhase == 2 ? CatPose.Sit : CatPose.Walk, rideGait, rideTail, 0, rideTail, CatLayer.Scale * (ridePhase == 3 ? 1.25 : 1));
+            if (ridePhase == 3 && rider != null)
+                PersonArt.Draw(dc, new Point(ridePos.X - 2 * Math.Cos(rideHeading), ridePos.Y - 2 * Math.Sin(rideHeading)), rideHeading, rider.Who, 2, 0, rideT, Scale * 0.8,
+                    rideSayT > 0 ? rideSay : null, "", false, false, ActualWidth - ridePos.X);
+            else if (rideSayT > 0)
+            {
+                FormattedText ft = Ui.Text(rideSay, Ui.Head, 10.5, FontWeights.Bold, Ui.B(Ui.Ink));
+                var box = new Rect(ridePos.X + 10, ridePos.Y - 34, Math.Round(ft.Width + 14), Math.Round(ft.Height + 8));
+                dc.DrawRoundedRectangle(Brushes.White, Ui.P(Ui.Line, 1), box, 9, 9);
+                dc.DrawText(ft, new Point(box.X + 7, box.Y + 4));
+            }
         }
 
         // ------------------------------------------------ the little visitor
@@ -4170,7 +4294,8 @@ namespace HaemaPlan
             if (Lunch != null) Lunch.Draw(dc, tableShow, steam, tableKind);
             var bubbles = new List<PersonArt.Bubble>();
             PersonArt.Collect = bubbles;
-            foreach (PersonSim s in Sims.OrderBy(x => x.Pos.Y))
+            DrawRide(dc);
+            foreach (PersonSim s in Sims.Where(x => !x.Gone).OrderBy(x => x.Pos.Y))
             {
                 string note = null;
                 if (s.SayT <= 0 && s.Who.Name != null) Notes.TryGetValue(s.Who.Name.Trim(), out note);
@@ -6078,6 +6203,10 @@ namespace HaemaPlan
             people.SetLunch(Plan.Lunch, Plan.LunchRoom);
             people.Visitor = Plan.Visitor;
             people.VisitTo = Plan.VisitTo;
+            people.RideName = Plan.RideHome;
+            people.CatName = Plan.CatName;
+            int rideAt;
+            people.RideMinute = LunchSpot.ParseTime(Plan.RideAt, out rideAt) ? rideAt : -1;
             people.SetPeople(Plan.People, snapshotPath != null ? 21 : -1);
             people.Active = Plan.People.Count > 0 && snapshotPath == null;
         }
@@ -6301,7 +6430,7 @@ namespace HaemaPlan
             if (p == null || p.Rows.Count == 0)
             {
                 Plan d = Store.Default();
-                if (p != null) { d.Title = p.Title; d.Left = p.Left; d.Top = p.Top; d.Width = p.Width; d.Height = p.Height; d.Pinned = p.Pinned; d.Maximized = p.Maximized; d.Cat = p.Cat; d.Opacity = p.Opacity; d.AutoUpdate = p.AutoUpdate; d.Background = p.Background; d.AutoStart = p.AutoStart; d.People = p.People; d.Todo = p.Todo; d.TodoShown = p.TodoShown; d.Lunch = p.Lunch; d.LunchRoom = p.LunchRoom; d.Visitor = p.Visitor; d.VisitTo = p.VisitTo; d.Coffee = p.Coffee; d.Study = p.Study; d.NoteShare = p.NoteShare; d.NoteKey = p.NoteKey; d.UpdateShare = p.UpdateShare; d.Mono = p.Mono; d.Me = p.Me; d.MeAsked = p.MeAsked; }
+                if (p != null) { d.Title = p.Title; d.Left = p.Left; d.Top = p.Top; d.Width = p.Width; d.Height = p.Height; d.Pinned = p.Pinned; d.Maximized = p.Maximized; d.Cat = p.Cat; d.Opacity = p.Opacity; d.AutoUpdate = p.AutoUpdate; d.Background = p.Background; d.AutoStart = p.AutoStart; d.People = p.People; d.Todo = p.Todo; d.TodoShown = p.TodoShown; d.Lunch = p.Lunch; d.LunchRoom = p.LunchRoom; d.Visitor = p.Visitor; d.VisitTo = p.VisitTo; d.RideHome = p.RideHome; d.RideAt = p.RideAt; d.CatName = p.CatName; d.Coffee = p.Coffee; d.Study = p.Study; d.NoteShare = p.NoteShare; d.NoteKey = p.NoteKey; d.UpdateShare = p.UpdateShare; d.Mono = p.Mono; d.Me = p.Me; d.MeAsked = p.MeAsked; }
                 p = d;
             }
             Plan = p;
@@ -6437,6 +6566,7 @@ namespace HaemaPlan
             Plan team = Store.Starter();
             if (team == null) return;
             if (team.Visitor.Length > 0 && Plan.Visitor.Length == 0) { Plan.Visitor = team.Visitor; Plan.VisitTo = team.VisitTo; Save(); }
+            if (team.RideHome.Length > 0 && Plan.RideHome.Length == 0) { Plan.RideHome = team.RideHome; Plan.RideAt = team.RideAt; Plan.CatName = team.CatName; Save(); }
             if (team.UpdateShare.Length > 0 && Plan.UpdateShare != team.UpdateShare) { Plan.UpdateShare = team.UpdateShare; Updater.Share = Plan.UpdateShare; Save(); }
             if (team.NoteShare.Length == 0) return;
             bool teamFolder = !Notes.IsWeb(team.NoteShare);
@@ -7226,6 +7356,59 @@ namespace HaemaPlan
                 for (int i = 0; i < boxes.Count; i++)
                     for (int k = i + 1; k < boxes.Count; k++)
                         if (boxes[i].IsEmpty || boxes[k].IsEmpty || boxes[i].IntersectsWith(boxes[k])) throw new Exception("bubbles " + i + " and " + k + " overlap");
+            });
+            step("ride home", delegate
+            {
+                var folkR = new List<Person> { new Person { Name = "가" }, new Person { Name = "퇴근러", Hair = "bob" } };
+                var kitty = new CatLayer(5) { Active = true };
+                DateTime clock = new DateTime(2026, 12, 14, 17, 58, 0);
+                kitty.Clock = () => clock;
+                kitty.SetMap(cat.Map);
+                var lay = new PeopleLayer { Active = true, CoffeeOn = false, TreeOn = false, Cat = kitty, RideName = "퇴근러", CatName = "고야롱", RideMinute = 18 * 60 };
+                lay.SetPeople(folkR, 61);
+                lay.SetMap(cat.Map);
+                lay.SetLunch("", "");
+                double startAt = -1, onAt = -1, outAt = -1;
+                for (int i = 0; i < 8 * 60 * 20; i++)
+                {
+                    kitty.Step(0.05, null);
+                    lay.Tick(0.05, false, clock);
+                    double sec = i * 0.05;
+                    if (startAt < 0 && lay.RidePhase == 1) startAt = sec;
+                    if (onAt < 0 && lay.RidePhase == 3) onAt = sec;
+                    if (onAt >= 0 && outAt < 0 && lay.RidePhase == 0) { outAt = sec; break; }
+                    clock = clock.AddSeconds(0.05);
+                }
+                PersonSim rider = lay.Sims[1];
+                log.AppendLine("     ride home: cat called at " + (int)startAt + " s, on its back " + (int)(onAt - startAt) + " s later, out of the door " + (int)(outAt - onAt) + " s after that");
+                if (startAt < 0 || onAt < 0 || outAt < 0) throw new Exception("no ride: " + startAt + " / " + onAt + " / " + outAt);
+                if (!rider.Gone || kitty.Away) throw new Exception("after the ride: gone " + rider.Gone + ", cat away " + kitty.Away);
+                // a launcher started later that evening: already gone, and the next morning back
+                var late = new PeopleLayer { Active = true, CoffeeOn = false, TreeOn = false, Cat = kitty, RideName = "퇴근러", RideMinute = 18 * 60 };
+                late.SetPeople(folkR, 61); late.SetMap(cat.Map); late.SetLunch("", "");
+                late.Tick(0.05, false, new DateTime(2026, 12, 14, 19, 0, 0));
+                if (!late.Sims[1].Gone) throw new Exception("still at the desk in the evening");
+                late.Tick(0.05, false, new DateTime(2026, 12, 15, 9, 0, 0));
+                if (late.Sims[1].Gone) throw new Exception("not back the next morning");
+                // a picture, half way out
+                if (people.Sims.Count > 0)
+                {
+                    string keepR = people.RideName;
+                    people.RideName = people.Sims[0].Who.Name; people.CatName = "고야롱";
+                    people.Active = true; cat.Active = true;
+                    people.ForceRide();
+                    DateTime c2 = DateTime.Today.AddHours(3);
+                    for (int i = 0; i < 3 * 60 * 20 && people.RidePhase != 3; i++) { cat.Step(0.05, null); people.Tick(0.05, false, c2); c2 = c2.AddSeconds(0.05); }
+                    for (int i = 0; i < 30; i++) { people.Tick(0.05, false, c2); c2 = c2.AddSeconds(0.05); }
+                    Visibility barWas = updateBar.Visibility;
+                    updateBar.Visibility = Visibility.Collapsed;
+                    UpdateLayout();
+                    SavePng(root, IOPath.Combine(dir, "ride.png"));
+                    updateBar.Visibility = barWas;
+                    people.RideName = keepR;
+                    people.Active = false; cat.Active = false; cat.Back();
+                    ApplyPeople();
+                }
             });
             step("visitor", delegate
             {
@@ -8224,6 +8407,13 @@ namespace HaemaPlan
             MenuItem treeNow = MI("지금 트리 꾸미기 (5분)  ·  12/25까지 매일 16~18시 중 30분" + (Gather.TreeTime(DateTime.Today.AddHours(17)) || (DateTime.Today.Month == 12 && DateTime.Today.Day >= Gather.TreeFirstDay && DateTime.Today.Day <= Gather.TreeLastDay) ? "  ·  오늘 " + Gather.TreeText(DateTime.Today) : ""), delegate { people.Force(Gather.Tree, 5); SetStatus("다 같이 모여서 크리스마스 트리를 꾸며요"); });
             treeNow.IsEnabled = Plan.People.Count > 0;
             ppl.Items.Add(treeNow);
+            if (Plan.RideHome.Length > 0)
+            {
+                MenuItem rideNow = MI("지금 " + Esc(Plan.RideHome) + " " + (Plan.CatName.Length > 0 ? Esc(Plan.CatName) : "고양이") + " 타고 퇴근해 보기  ·  매일 " + (Plan.RideAt.Length > 0 ? Esc(Plan.RideAt) : "-"),
+                    delegate { people.ForceRide(); SetStatus(Plan.RideHome + "이(가) " + (Plan.CatName.Length > 0 ? Plan.CatName : "고양이") + " 등에 타고 퇴근해요  ·  2분 뒤 자리로 돌아와요"); });
+                rideNow.IsEnabled = Plan.Cat && Plan.People.Any(x => string.Equals((x.Name ?? "").Trim(), Plan.RideHome, StringComparison.OrdinalIgnoreCase));
+                ppl.Items.Add(rideNow);
+            }
             if (Plan.Visitor.Length > 0 && Plan.VisitTo.Length > 0)
             {
                 int vm = people.VisitMinute(DateTime.Today);
