@@ -2627,11 +2627,24 @@ namespace HaemaPlan
 
         // December: from the 12th to Christmas Day, 4 to 6 in the afternoon, the four of them put up the tree together
         public const int TreeFrom = 16 * 60, TreeTo = 18 * 60, TreeFirstDay = 11, TreeLastDay = 25;
+        // each day half an hour of it, somewhere between 4 and 6 (the same on every screen: it follows from the date)
+        public const int TreeFor = 30;
+        public static int TreeStart(DateTime day)
+        {
+            var rnd = new Random(day.Year * 372 + day.Month * 31 + day.Day + 7919);
+            return TreeFrom + rnd.Next(TreeTo - TreeFrom - TreeFor + 1);
+        }
         public static bool TreeTime(DateTime now)
         {
             if (now.Month != 12 || now.Day < TreeFirstDay || now.Day > TreeLastDay) return false;
             double m = now.TimeOfDay.TotalMinutes;
-            return m >= TreeFrom && m < TreeTo;
+            int start = TreeStart(now);
+            return m >= start && m < start + TreeFor;
+        }
+        public static string TreeText(DateTime day)
+        {
+            int start = TreeStart(day);
+            return LunchSpot.TimeText(start) + "~" + LunchSpot.TimeText(start + TreeFor);
         }
 
         // how far the tree has come: a little more each afternoon, done on the 25th
@@ -2639,7 +2652,7 @@ namespace HaemaPlan
         {
             if (now.Month != 12 || now.Day < TreeFirstDay) return 0.15;
             if (now.Day > TreeLastDay) return 1;
-            double today = Store.Clamp((now.TimeOfDay.TotalMinutes - TreeFrom) / (TreeTo - TreeFrom), 0, 1);
+            double today = Store.Clamp((now.TimeOfDay.TotalMinutes - TreeStart(now)) / TreeFor, 0, 1);
             return Store.Clamp((now.Day - TreeFirstDay + today) / (TreeLastDay - TreeFirstDay + 1.0), 0.15, 1);
         }
         static DateTime slotDay = DateTime.MinValue;
@@ -6819,10 +6832,21 @@ namespace HaemaPlan
             });
             step("tree", delegate
             {
-                if (Gather.At(new DateTime(2026, 12, 15, 16, 30, 0), -1, -1, true, true) != Gather.Tree) throw new Exception("no tree on the 15th at 16:30");
-                if (Gather.At(new DateTime(2026, 12, 15, 15, 59, 0), -1, -1, false, true) == Gather.Tree || Gather.At(new DateTime(2026, 12, 15, 18, 0, 0), -1, -1, false, true) == Gather.Tree) throw new Exception("tree outside 16-18");
-                if (Gather.At(new DateTime(2026, 12, 26, 16, 30, 0), -1, -1, false, true) == Gather.Tree || Gather.At(new DateTime(2026, 12, 10, 16, 30, 0), -1, -1, false, true) == Gather.Tree) throw new Exception("tree on the wrong day");
-                if (Gather.At(new DateTime(2026, 12, 25, 17, 59, 0), -1, -1, false, true) != Gather.Tree) throw new Exception("no tree on Christmas Day");
+                // every day of it: exactly 30 minutes, all of them between 16:00 and 18:00
+                for (int day = 1; day <= 31; day++)
+                {
+                    int minutes = 0;
+                    for (int m = 0; m < 24 * 60; m++)
+                    {
+                        DateTime at = new DateTime(2026, 12, day).AddMinutes(m);
+                        if (Gather.At(at, -1, -1, false, true) != Gather.Tree) continue;
+                        minutes++;
+                        if (m < Gather.TreeFrom || m >= Gather.TreeTo) throw new Exception("tree outside 16-18 on the " + day + "th");
+                    }
+                    bool season = day >= Gather.TreeFirstDay && day <= Gather.TreeLastDay;
+                    if (minutes != (season ? 30 : 0)) throw new Exception("tree on the " + day + "th: " + minutes + " minutes");
+                }
+                log.AppendLine("     tree today " + Gather.TreeText(DateTime.Today) + ", on the 24th " + Gather.TreeText(new DateTime(2026, 12, 24)));
                 if (Gather.TreeDone(new DateTime(2026, 12, 11, 16, 0, 0)) >= Gather.TreeDone(new DateTime(2026, 12, 20, 17, 0, 0)) || Gather.TreeDone(new DateTime(2026, 12, 25, 18, 0, 0)) < 0.99) throw new Exception("the tree does not grow");
                 if (people.Sims.Count == 0 || people.Lunch == null) return;
                 foreach (double day in new[] { 12.5, 25.9 })
@@ -7717,7 +7741,7 @@ namespace HaemaPlan
             MenuItem studyNow = MI("지금 스터디해 보기 (5분)", delegate { people.Force(Gather.Study, 5); SetStatus("다 같이 책을 들고 모여요  ·  다 앉고 5분 뒤에 자리로 돌아가요"); });
             studyNow.IsEnabled = Plan.People.Count > 0;
             ppl.Items.Add(studyNow);
-            MenuItem treeNow = MI("지금 트리 꾸미기 (5분)  ·  12/11~12/25 매일 16~18시", delegate { people.Force(Gather.Tree, 5); SetStatus("다 같이 모여서 크리스마스 트리를 꾸며요"); });
+            MenuItem treeNow = MI("지금 트리 꾸미기 (5분)  ·  12/25까지 매일 16~18시 중 30분" + (Gather.TreeTime(DateTime.Today.AddHours(17)) || (DateTime.Today.Month == 12 && DateTime.Today.Day >= Gather.TreeFirstDay && DateTime.Today.Day <= Gather.TreeLastDay) ? "  ·  오늘 " + Gather.TreeText(DateTime.Today) : ""), delegate { people.Force(Gather.Tree, 5); SetStatus("다 같이 모여서 크리스마스 트리를 꾸며요"); });
             treeNow.IsEnabled = Plan.People.Count > 0;
             ppl.Items.Add(treeNow);
             string coffeeToday = Gather.CoffeeText(DateTime.Now, hasLunch ? lunchA : -1, hasLunch ? lunchB : -1);
