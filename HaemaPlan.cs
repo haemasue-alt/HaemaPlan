@@ -2181,8 +2181,16 @@ namespace HaemaPlan
         public const int MaxLength = 40;
         public const double Hours = 1;
 
+        // a web address (a small web app that keeps the notes, such as a Google Apps Script one) instead of a folder
+        public static bool IsWeb(string where)
+        {
+            string w = (where ?? "").Trim();
+            return w.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || w.StartsWith("http://", StringComparison.OrdinalIgnoreCase);
+        }
+
         public static string PathFor(string share)
         {
+            if (IsWeb(share)) return share.Trim();
             if (!string.IsNullOrWhiteSpace(share)) return IOPath.Combine(Environment.ExpandEnvironmentVariables(share.Trim()), FileName);
             return IOPath.Combine(IOPath.GetDirectoryName(IOPath.GetFullPath(Store.FilePath)), FileName);
         }
@@ -2194,8 +2202,44 @@ namespace HaemaPlan
         }
 
         // the notes still showing at that moment (UTC), by name
+        // the web app answers a GET with {"name": "words", ...}: the notes still showing
+        public static Dictionary<string, string> ParseWeb(string json)
+        {
+            string t = (json ?? "").Trim();
+            if (!t.StartsWith("{")) throw new Exception("웹 주소가 한마디 목록 대신 다른 페이지를 돌려줬어요");
+            var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var raw = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(t);
+            foreach (var kv in raw)
+            {
+                string text = Clean(kv.Value == null ? "" : Convert.ToString(kv.Value, CultureInfo.InvariantCulture));
+                if (kv.Key.Trim().Length > 0 && text.Length > 0) d[kv.Key.Trim()] = text;
+            }
+            return d;
+        }
+
+        static string Web(string url, string body)
+        {
+            try { System.Net.ServicePointManager.SecurityProtocol |= (System.Net.SecurityProtocolType)3072; } catch { }   // TLS 1.2
+            var req = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
+            req.Timeout = 20000;
+            req.ReadWriteTimeout = 20000;
+            req.AllowAutoRedirect = true;
+            req.UserAgent = "HaemaPlan";
+            if (body != null)
+            {
+                byte[] data = new UTF8Encoding(false).GetBytes(body);
+                req.Method = "POST";
+                req.ContentType = "text/plain; charset=utf-8";
+                req.ContentLength = data.Length;
+                using (Stream st = req.GetRequestStream()) st.Write(data, 0, data.Length);
+            }
+            using (var resp = req.GetResponse())
+            using (var rd = new StreamReader(resp.GetResponseStream(), Encoding.UTF8)) return rd.ReadToEnd();
+        }
+
         public static Dictionary<string, string> Read(string path, DateTime utcNow)
         {
+            if (IsWeb(path)) return ParseWeb(Web(path, null));
             var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (!File.Exists(path)) return d;
             foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
@@ -2212,6 +2256,13 @@ namespace HaemaPlan
         // puts a note on somebody (empty text: takes it off), keeping everybody else's
         public static void Write(string path, string name, string text, DateTime utcNow)
         {
+            if (IsWeb(path))
+            {
+                var ser = new JavaScriptSerializer();
+                string answer = Web(path, ser.Serialize(new Dictionary<string, string> { { "name", name.Trim() }, { "text", Clean(text) } }));
+                if (!answer.Trim().StartsWith("ok")) throw new Exception("웹 주소가 한마디를 받지 않았어요");
+                return;
+            }
             string dir = IOPath.GetDirectoryName(path);
             if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
             var keep = new List<string>();
@@ -5303,7 +5354,7 @@ namespace HaemaPlan
                 {
                     if (err != null) SetStatus("한마디를 저장하지 못했어요: " + err);
                     else SetStatus(text.Length == 0 ? name + "의 한마디를 지웠어요"
-                        : name + "에게 한마디를 남겼어요  ·  1시간 동안 떠 있어요" + (Plan.NoteShare.Length > 0 ? " (같은 폴더를 쓰는 모두에게 보여요)" : ""));
+                        : name + "에게 한마디를 남겼어요  ·  1시간 동안 떠 있어요" + (Plan.NoteShare.Length > 0 ? " (같이 보는 모두에게 보여요)" : ""));
                 }));
             });
         }
@@ -5335,21 +5386,21 @@ namespace HaemaPlan
         {
             ReadNotes();
             if (noteTimer != null) return;
-            noteTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+            noteTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
             noteTimer.Tick += delegate { ReadNotes(); };
             noteTimer.Start();
         }
 
         void EditNoteShare()
         {
-            string[] res = FormDialog.Ask(this, "한마디 공유 폴더", new[] { "모두가 접속하는 서버의 폴더 (비우면 이 PC에만)" }, new[] { Plan.NoteShare }, 0);
+            string[] res = FormDialog.Ask(this, "한마디 같이 보기", new[] { "모두가 쓰는 서버 폴더나 웹 앱 주소 (비우면 이 PC에만)" }, new[] { Plan.NoteShare }, -1);
             if (res == null) return;
             Plan.NoteShare = res[0].Trim();
             Save();
             people.Notes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             people.InvalidateVisual();
             ReadNotes();
-            SetStatus(Plan.NoteShare.Length > 0 ? "한마디를 이 폴더에 두고 같이 봐요: " + Plan.NoteShare : "한마디는 이 PC에만 남아요");
+            SetStatus(Plan.NoteShare.Length == 0 ? "한마디는 이 PC에만 남아요" : Notes.IsWeb(Plan.NoteShare) ? "한마디를 웹 주소로 주고받아요" : "한마디를 이 폴더에 두고 같이 봐요: " + Plan.NoteShare);
         }
 
         // for the self-test: a click, and a key, the way the handlers get them
@@ -6194,6 +6245,12 @@ namespace HaemaPlan
                     if (Store.Load().NoteShare != Plan.NoteShare) throw new Exception("noteShare round trip");
                 }
                 finally { Store.FilePath = keep; Plan.NoteShare = shareWas; }
+                // a web app's answer
+                Dictionary<string, string> web = Notes.ParseWeb("{\"" + a + "\": \"안녕하세요\", \"빈칸\": \"\"}");
+                if (web.Count != 1 || web[a] != "안녕하세요") throw new Exception("web answer");
+                bool refused = false;
+                try { Notes.ParseWeb("<!DOCTYPE html><html>오류</html>"); } catch { refused = true; }
+                if (!refused || !Notes.IsWeb(" https://script.google.com/macros/s/x/exec") || Notes.IsWeb("\\\\server\\share")) throw new Exception("web address");
                 log.AppendLine("     notes in " + path);
             });
             step("smoking spot", delegate
@@ -6667,7 +6724,7 @@ namespace HaemaPlan
                 ppl.Items.Add(pm);
             }
             if (Plan.People.Count > 0) ppl.Items.Add(new Separator());
-            ppl.Items.Add(MI("한마디 공유 폴더…  ·  " + (Plan.NoteShare.Length > 0 ? Esc(Plan.NoteShare) : "이 PC에만") + (noteError != null ? "  (지금 읽을 수 없음)" : ""), delegate { EditNoteShare(); }));
+            ppl.Items.Add(MI("한마디 같이 보기…  ·  " + (Plan.NoteShare.Length == 0 ? "이 PC에만" : Notes.IsWeb(Plan.NoteShare) ? "웹 주소" : Esc(Plan.NoteShare)) + (noteError != null ? "  (지금 읽을 수 없음)" : ""), delegate { EditNoteShare(); }));
             int lunchA, lunchB;
             bool hasLunch = LunchSpot.ParseSpan(Plan.Lunch, out lunchA, out lunchB);
             ppl.Items.Add(MI("같이 점심 먹는 시간…  ·  " + (hasLunch ? LunchSpot.TimeText(lunchA) + "~" + LunchSpot.TimeText(lunchB) : "없음"), delegate { EditLunch(); }));
