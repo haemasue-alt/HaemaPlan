@@ -66,6 +66,8 @@ namespace HaemaPlan
         public double Opacity = 1.0;
         public bool Background = true, AutoStart;
         public string Lunch = "", LunchRoom = "";       // "11:30-12:00": everybody eats together then; the room is chosen when empty
+        public string Me = "";                          // the character that is me: notes can only be left on that one
+        public bool MeAsked;                            // asked once at the start already
         public bool Mono;                               // rooms, folders and halls in shades of grey (the people and the cat keep their colours)
         public string NoteShare = "";                   // a folder everybody can reach (a server share): the notes on the characters are kept there for all to see
         public bool Coffee = true, Study = true;        // coffee together now and then (more often on Wednesdays and Thursdays); on Thursdays the lunch hour is a study group
@@ -133,6 +135,8 @@ namespace HaemaPlan
             p.Coffee = B(root, "coffeeTime", true);
             p.NoteShare = S(root, "noteShare", "").Trim();
             p.Mono = B(root, "mono", false);
+            p.Me = S(root, "me", "").Trim();
+            p.MeAsked = B(root, "meAsked", false);
             p.Study = B(root, "thursdayStudy", true);
             foreach (object po in A(root, "people"))
             {
@@ -239,6 +243,8 @@ namespace HaemaPlan
             sb.Append("  \"autoStart\": ").Append(p.AutoStart ? "true" : "false").Append(",\n");
             sb.Append("  \"lunch\": ").Append(Q(p.Lunch)).Append(",\n");
             sb.Append("  \"lunchRoom\": ").Append(Q(p.LunchRoom)).Append(",\n");
+            sb.Append("  \"me\": ").Append(Q(p.Me)).Append(",\n");
+            sb.Append("  \"meAsked\": ").Append(p.MeAsked ? "true" : "false").Append(",\n");
             sb.Append("  \"mono\": ").Append(p.Mono ? "true" : "false").Append(",\n");
             sb.Append("  \"noteShare\": ").Append(Q(p.NoteShare)).Append(",\n");
             sb.Append("  \"coffeeTime\": ").Append(p.Coffee ? "true" : "false").Append(",\n");
@@ -310,21 +316,55 @@ namespace HaemaPlan
             return Starter() ?? Generic();
         }
 
-        // A team's starting plan: plan.start.json next to the exe, or the one build.cmd put inside the exe.
-        static Plan Starter()
+        // A team's starting plan: plan.start.json next to the exe, or the one build.cmd put inside the exe. An update
+        // swaps the exe for the public one, which has none inside: the one just replaced (kept as .old until the next
+        // start) still has it, and it is written out next to the exe so that it stays.
+        public static Plan Starter()
         {
             try
             {
-                string text = null;
-                string side = IOPath.Combine(AppDomain.CurrentDomain.BaseDirectory, StarterName);
-                if (File.Exists(side)) text = File.ReadAllText(side, Encoding.UTF8);
-                else
-                    using (Stream res = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream(StarterName))
-                        if (res != null)
-                            using (var reader = new StreamReader(res, Encoding.UTF8)) text = reader.ReadToEnd();
+                string text = StarterText();
                 return text == null ? null : FromStarter(text);
             }
             catch { return null; }
+        }
+
+        static string StarterText()
+        {
+            string side = IOPath.Combine(AppDomain.CurrentDomain.BaseDirectory, StarterName);
+            if (File.Exists(side)) return File.ReadAllText(side, Encoding.UTF8);
+            using (Stream res = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream(StarterName))
+                if (res != null)
+                    using (var reader = new StreamReader(res, Encoding.UTF8)) return reader.ReadToEnd();
+            return StarterIn(Updater.ExePath + ".old");
+        }
+
+        // the starting plan inside another copy of the launcher, if it has one
+        public static string StarterIn(string exe)
+        {
+            try
+            {
+                if (!File.Exists(exe)) return null;
+                System.Reflection.Assembly a = System.Reflection.Assembly.ReflectionOnlyLoad(File.ReadAllBytes(exe));
+                using (Stream res = a.GetManifestResourceStream(StarterName))
+                    if (res != null)
+                        using (var reader = new StreamReader(res, Encoding.UTF8)) return reader.ReadToEnd();
+            }
+            catch { }
+            return null;
+        }
+
+        // writes the team's starting plan next to the exe when it is only inside (this exe or the one replaced)
+        public static void KeepStarter()
+        {
+            try
+            {
+                string side = IOPath.Combine(AppDomain.CurrentDomain.BaseDirectory, StarterName);
+                if (File.Exists(side)) return;
+                string text = StarterText();
+                if (text != null && FromStarter(text) != null) File.WriteAllText(side, text, new UTF8Encoding(false));
+            }
+            catch { }
         }
 
         // {desktop}, {documents} and {downloads} in a starting plan stand for the folders of whoever opens it
@@ -1910,7 +1950,7 @@ namespace HaemaPlan
         //       7 at the table with a coffee (talking, when there is something to say), 8 at the table with a book and a pen
         // doing: the break under way ("smoke", "coffee", "walk", "cat"), or empty
         // tagAbove: the name goes above the head (for somebody whose food is below them on the screen)
-        public static void Draw(DrawingContext dc, Point pos, double heading, Person who, int pose, double gait, double anim, double scale, string say, string doing, bool tagAbove = false, bool note = false)
+        public static void Draw(DrawingContext dc, Point pos, double heading, Person who, int pose, double gait, double anim, double scale, string say, string doing, bool tagAbove = false, bool note = false, double roomRight = 1e9)
         {
             Color topC = TopColor(who);
             bool vest = who.Outfit == "vest", puffy = vest || who.Outfit == "padding";
@@ -2113,7 +2153,8 @@ namespace HaemaPlan
             if (!string.IsNullOrEmpty(say))
             {
                 FormattedText ft = Ui.Text(say, Ui.Head, 10.5, FontWeights.Bold, Ui.B(Ui.Ink));
-                var box = new Rect(12, tagAbove ? -64 : -42, Math.Round(ft.Width + 14), Math.Round(ft.Height + 8));
+                double bw = Math.Round(ft.Width + 14);
+                var box = new Rect(12 + bw > roomRight - 4 ? -12 - bw : 12, tagAbove ? -64 : -42, bw, Math.Round(ft.Height + 8));
                 dc.DrawRoundedRectangle(note ? NoteBack : Brushes.White, note ? NoteEdge : TagEdge, box, 9, 9);
                 dc.DrawText(ft, new Point(box.X + 7, box.Y + 4));
             }
@@ -3296,7 +3337,7 @@ namespace HaemaPlan
                 string note = null;
                 if (s.SayT <= 0 && s.Who.Name != null) Notes.TryGetValue(s.Who.Name.Trim(), out note);
                 PersonArt.Draw(dc, s.Pos, s.Heading, s.Who, s.Pose, s.Gait, s.Anim + s.Index * 1.3, Scale, s.SayT > 0 ? s.Say : note,
-                    s.Pose == 8 && s.Index % 3 == 1 ? "type" : s.Doing, s.Pose >= 6 && s.Heading > 0, note != null);        // at the study group every third place has a laptop
+                    s.Pose == 8 && s.Index % 3 == 1 ? "type" : s.Doing, s.Pose >= 6 && s.Heading > 0, note != null, ActualWidth - s.Pos.X);        // at the study group every third place has a laptop
             }
         }
 
@@ -3821,7 +3862,7 @@ namespace HaemaPlan
 
         public class Info { public Version Version; public string Tag = "", Sha256 = "", Notes = ""; }
 
-        static string ExePath { get { return System.Reflection.Assembly.GetExecutingAssembly().Location; } }
+        public static string ExePath { get { return System.Reflection.Assembly.GetExecutingAssembly().Location; } }
 
         public static Version Current
         {
@@ -4429,6 +4470,61 @@ namespace HaemaPlan
         public string[] Read() { return Boxes.Select(x => x.Text.Trim()).ToArray(); }
     }
 
+    // "Who are you?": one button for each character.
+    class MeDialog : Window
+    {
+        public string Picked;
+
+        public static string Ask(Window owner, List<string> names, string now, bool atStart)
+        {
+            var d = new MeDialog(owner, names, now, atStart);
+            return d.ShowDialog() == true ? d.Picked : null;
+        }
+
+        public MeDialog(Window owner, List<string> names, string now, bool atStart)
+        {
+            Title = "내 캐릭터 고르기";
+            if (owner != null && owner.IsVisible) { Owner = owner; WindowStartupLocation = WindowStartupLocation.CenterOwner; }
+            else WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            SizeToContent = SizeToContent.Height;
+            Width = 440;
+            ResizeMode = ResizeMode.NoResize;
+            ShowInTaskbar = false;
+            Background = Ui.B(Ui.Paper);
+            FontFamily = Ui.Body;
+            UseLayoutRounding = true;
+            var sp = new StackPanel { Margin = new Thickness(20, 16, 20, 16) };
+            sp.Children.Add(new TextBlock { Text = atStart ? "누구세요?" : "내 캐릭터", FontFamily = Ui.Head, FontSize = 16, FontWeight = FontWeights.ExtraBold, Foreground = Ui.B(Ui.Ink) });
+            sp.Children.Add(new TextBlock
+            {
+                Text = "내 이름을 고르면 그 캐릭터에만 한마디를 남길 수 있어요. 한마디는 1시간 동안 머리 위에 떠 있어요.",
+                TextWrapping = TextWrapping.Wrap, Foreground = Ui.B(Ui.Sub), FontSize = 12, Margin = new Thickness(0, 5, 0, 12)
+            });
+            var wrap = new WrapPanel();
+            var st = (Style)Application.Current.FindResource("DlgBtn");
+            foreach (string name in names)
+            {
+                string n = name;
+                bool cur = string.Equals(n, now, StringComparison.OrdinalIgnoreCase);
+                var b = new Button { Content = n, Style = st, MinWidth = 90, Height = 34, FontSize = 13.5, Margin = new Thickness(0, 0, 8, 8) };
+                if (cur) { b.Background = Ui.B(Ui.Ink); b.Foreground = Brushes.White; }
+                b.Click += delegate { Picked = n; DialogResult = true; };
+                wrap.Children.Add(b);
+            }
+            sp.Children.Add(wrap);
+            var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
+            if (!string.IsNullOrEmpty(now))
+            {
+                var none = new Button { Content = "고른 것 비우기", Style = st, Margin = new Thickness(0, 0, 8, 0) };
+                none.Click += delegate { Picked = ""; DialogResult = true; };
+                btns.Children.Add(none);
+            }
+            btns.Children.Add(new Button { Content = atStart ? "목록에 없어요 / 나중에" : "닫기", Style = st, IsCancel = true });
+            sp.Children.Add(btns);
+            Content = sp;
+        }
+    }
+
     // ------------------------------------------------------------------ native bits
     static class Native
     {
@@ -4610,7 +4706,8 @@ namespace HaemaPlan
         Grid planGrid;
         AxisLayer axis;
         TextBlock status, searchHint;
-        TextBox search;
+        TextBox search, today;
+        TextBlock todayHint;
         Button pinBtn, menuBtn, maxBtn, updateYes, updateNo;
         TextBlock titleText, footerTitle, updateText;
         Border updateBar;
@@ -4643,6 +4740,7 @@ namespace HaemaPlan
         {
             snapshotPath = snapshot;
             LoadPlan(); Tone.Mono = Plan.Mono;
+            AdoptTeamSettings();
 
             Title = Plan.Title;
             Width = Plan.Width; Height = Plan.Height;
@@ -4813,6 +4911,33 @@ namespace HaemaPlan
             var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             WindowChrome.SetIsHitTestVisibleInChrome(right, true);
             Grid.SetColumn(right, 2);
+
+            // today's word: what my character says for the next hour
+            var tbox = new Border { Width = 250, Height = 28, CornerRadius = new CornerRadius(14), Background = Ui.B(Ui.C(0xFFF6CC)), BorderBrush = Ui.B(Ui.C(0xE8C65A)), BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 8, 0), Padding = new Thickness(11, 0, 10, 0), ToolTip = "내 캐릭터 머리 위에 1시간 동안 떠 있어요  ·  Enter로 남기기, 비우고 Enter면 지우기" };
+            var tg = new Grid();
+            tg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            tg.ColumnDefinitions.Add(new ColumnDefinition());
+            tg.Children.Add(new TextBlock { Text = "\uE8BD", FontFamily = Ui.Icons, FontSize = 12, Foreground = Ui.B(Ui.C(0xC9962A)), VerticalAlignment = VerticalAlignment.Center });
+            today = new TextBox { BorderThickness = new Thickness(0), Background = Brushes.Transparent, VerticalContentAlignment = VerticalAlignment.Center, FontSize = 12, Margin = new Thickness(5, 0, 0, 0), Foreground = Ui.B(Ui.Ink), MaxLength = Notes.MaxLength };
+            todayHint = new TextBlock { Text = "오늘의 한마디", Foreground = Ui.B(Ui.C(0xA8915A)), FontSize = 12, IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(9, 0, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
+            Grid.SetColumn(today, 1);
+            Grid.SetColumn(todayHint, 1);
+            today.TextChanged += delegate { todayHint.Visibility = today.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; };
+            today.PreviewKeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.Key == Key.Enter) { e.Handled = true; SayToday(today.Text); Keyboard.ClearFocus(); }
+                else if (e.Key == Key.Escape) { e.Handled = true; Keyboard.ClearFocus(); ShowToday(); }
+            };
+            today.LostKeyboardFocus += delegate { ShowToday(); };
+            today.GotKeyboardFocus += delegate
+            {
+                if (Plan.Me.Length > 0 || Plan.People.Count == 0) return;
+                Dispatcher.BeginInvoke(new Action(delegate { Keyboard.ClearFocus(); AskMe(false); }));
+            };
+            tg.Children.Add(todayHint);
+            tg.Children.Add(today);
+            tbox.Child = tg;
+            right.Children.Add(tbox);
 
             var box = new Border { Width = 190, Height = 28, CornerRadius = new CornerRadius(14), Background = Brushes.White, BorderBrush = Ui.B(Ui.Line), BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 8, 0), Padding = new Thickness(11, 0, 10, 0) };
             var bg = new Grid();
@@ -5201,7 +5326,7 @@ namespace HaemaPlan
             if (p == null || p.Rows.Count == 0)
             {
                 Plan d = Store.Default();
-                if (p != null) { d.Title = p.Title; d.Left = p.Left; d.Top = p.Top; d.Width = p.Width; d.Height = p.Height; d.Pinned = p.Pinned; d.Maximized = p.Maximized; d.Cat = p.Cat; d.Opacity = p.Opacity; d.AutoUpdate = p.AutoUpdate; d.Background = p.Background; d.AutoStart = p.AutoStart; d.People = p.People; d.Todo = p.Todo; d.TodoShown = p.TodoShown; d.Lunch = p.Lunch; d.LunchRoom = p.LunchRoom; d.Coffee = p.Coffee; d.Study = p.Study; d.NoteShare = p.NoteShare; d.Mono = p.Mono; }
+                if (p != null) { d.Title = p.Title; d.Left = p.Left; d.Top = p.Top; d.Width = p.Width; d.Height = p.Height; d.Pinned = p.Pinned; d.Maximized = p.Maximized; d.Cat = p.Cat; d.Opacity = p.Opacity; d.AutoUpdate = p.AutoUpdate; d.Background = p.Background; d.AutoStart = p.AutoStart; d.People = p.People; d.Todo = p.Todo; d.TodoShown = p.TodoShown; d.Lunch = p.Lunch; d.LunchRoom = p.LunchRoom; d.Coffee = p.Coffee; d.Study = p.Study; d.NoteShare = p.NoteShare; d.Mono = p.Mono; d.Me = p.Me; d.MeAsked = p.MeAsked; }
                 p = d;
             }
             Plan = p;
@@ -5328,6 +5453,17 @@ namespace HaemaPlan
             SetStatus(on ? "흑백 톤으로 바꿨어요  ·  캐릭터와 고양이는 그대로 컬러예요" : "다시 알록달록한 색으로 돌아왔어요");
         }
 
+        // Settings from the team's starting plan that everybody should have, also those who started long ago or came by an
+        // update: the address where the notes are kept together.
+        void AdoptTeamSettings()
+        {
+            if (snapshotPath != null && !App.SelfTest) return;
+            if (snapshotPath == null) Store.KeepStarter();
+            Plan team = Store.Starter();
+            if (team == null) return;
+            if (Notes.IsWeb(team.NoteShare) && !Notes.IsWeb(Plan.NoteShare)) { Plan.NoteShare = team.NoteShare; Save(); }
+        }
+
         // ---------------------------------------------------------- notes on the characters
         DispatcherTimer noteTimer;
         bool noteReading;
@@ -5335,13 +5471,28 @@ namespace HaemaPlan
 
         string NotePath { get { return Notes.PathFor(Plan.NoteShare); } }
 
+        public bool IsMe(Person who) { return Plan.Me.Length > 0 && string.Equals((who.Name ?? "").Trim(), Plan.Me, StringComparison.OrdinalIgnoreCase); }
+
         void WriteNote(Person who)
         {
+            if (Plan.Me.Length == 0) AskMe(false);
+            if (!IsMe(who))
+            {
+                SetStatus(Plan.Me.Length == 0 ? "한마디는 내 캐릭터에만 남길 수 있어요  ·  … → 동료 캐릭터 → 내 캐릭터 고르기"
+                    : "한마디는 내 캐릭터(" + Plan.Me + ")에만 남길 수 있어요");
+                return;
+            }
             string now;
             people.Notes.TryGetValue((who.Name ?? "").Trim(), out now);
             string[] res = FormDialog.Ask(this, who.Name + "에게 한마디  ·  1시간 동안 떠 있어요", new[] { "한마디 (" + Notes.MaxLength + "자까지, 비우면 지워요)" }, new[] { now ?? "" }, -1);
             if (res == null) return;
-            string text = Notes.Clean(res[0]), path = NotePath, name = who.Name;
+            PostNote(who, res[0]);
+        }
+
+        void PostNote(Person who, string words)
+        {
+            string text = Notes.Clean(words), path = NotePath, name = who.Name;
+            ShowToday();
             // show it here at once; the file (perhaps on a server) is written in the background
             if (text.Length > 0) people.Notes[name.Trim()] = text; else people.Notes.Remove(name.Trim());
             people.InvalidateVisual();
@@ -5377,6 +5528,7 @@ namespace HaemaPlan
                     noteError = err;
                     if (got == null || path != NotePath) return;
                     people.Notes = got;
+                    ShowToday();
                     people.InvalidateVisual();
                 }));
             });
@@ -5389,6 +5541,36 @@ namespace HaemaPlan
             noteTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
             noteTimer.Tick += delegate { ReadNotes(); };
             noteTimer.Start();
+        }
+
+        // the box in the header: my character's note now (unless it is being typed in)
+        void ShowToday()
+        {
+            if (today == null || today.IsKeyboardFocusWithin) return;
+            string now = null;
+            if (Plan.Me.Length > 0) people.Notes.TryGetValue(Plan.Me, out now);
+            today.Text = now ?? "";
+            todayHint.Text = Plan.Me.Length > 0 ? "오늘의 한마디  ·  " + Plan.Me : "오늘의 한마디  ·  누르고 내 캐릭터 고르기";
+        }
+
+        void SayToday(string words)
+        {
+            if (Plan.Me.Length == 0) AskMe(false);
+            Person me = Plan.People.FirstOrDefault(IsMe);
+            if (me == null) { SetStatus("한마디를 남기려면 먼저 내 캐릭터를 골라 주세요"); ShowToday(); return; }
+            PostNote(me, words);
+        }
+
+        // "who are you?": the character that is me. At the first start (and once for those who came by an update).
+        void AskMe(bool atStart)
+        {
+            if (Plan.People.Count == 0) return;
+            string pick = MeDialog.Ask(this, Plan.People.Select(x => x.Name).ToList(), Plan.Me, atStart);
+            Plan.MeAsked = true;
+            if (pick != null) Plan.Me = pick;
+            Save();
+            ShowToday();
+            if (pick != null) SetStatus(pick.Length > 0 ? "내 캐릭터는 " + pick + "  ·  캐릭터를 누르면 한마디를 남길 수 있어요" : "내 캐릭터를 비웠어요");
         }
 
         void EditNoteShare()
@@ -6189,6 +6371,50 @@ namespace HaemaPlan
                     Store.FilePath = keep;
                 }
             });
+            step("me", delegate
+            {
+                if (Plan.People.Count < 2) throw new Exception("needs two people");
+                string meWas = Plan.Me;
+                try
+                {
+                    Plan.Me = " " + Plan.People[0].Name.ToUpperInvariant() + " ";
+                    Plan.Me = Plan.Me.Trim();
+                    if (!IsMe(Plan.People[0]) || IsMe(Plan.People[1])) throw new Exception("who is me");
+                    Plan.Me = "";
+                    if (IsMe(Plan.People[0])) throw new Exception("nobody is me");
+                    var d = new MeDialog(this, Plan.People.Select(x => x.Name).ToList(), Plan.People[1].Name, true);
+                    d.Show();
+                    d.UpdateLayout();
+                    SavePng((FrameworkElement)VisualTreeHelper.GetChild(d, 0), IOPath.Combine(dir, "me.png"));
+                    d.Close();
+                    string keep = Store.FilePath;
+                    try
+                    {
+                        Store.FilePath = IOPath.Combine(dir, "me.json");
+                        Plan.Me = Plan.People[1].Name;
+                        Plan.MeAsked = true;
+                        Store.Save(Plan);
+                        Plan q = Store.Load();
+                        if (q.Me != Plan.People[1].Name || !q.MeAsked) throw new Exception("me round trip");
+                    }
+                    finally { Store.FilePath = keep; }
+                    // the box in the header shows my character's note
+                    Plan.Me = Plan.People[0].Name;
+                    people.Notes[Plan.Me] = "오늘은 금요일!";
+                    ShowToday();
+                    if (today.Text != "오늘은 금요일!" || !todayHint.Text.Contains(Plan.Me)) throw new Exception("today's box: '" + today.Text + "'");
+                    people.InvalidateVisual();
+                    UpdateLayout();
+                    SavePng(root, IOPath.Combine(dir, "today.png"));
+                    people.Notes.Clear();
+                    ShowToday();
+                    if (today.Text.Length != 0) throw new Exception("today's box not cleared");
+                    // the team's starting plan, from inside an exe that is not running (as after an update)
+                    if (Store.StarterIn(IOPath.Combine(dir, "nothing-here.exe")) != null) throw new Exception("starter from nowhere");
+                    log.AppendLine("     starter inside this exe: " + (Store.StarterIn(Updater.ExePath) != null));
+                }
+                finally { Plan.Me = meWas; Plan.MeAsked = false; }
+            });
             step("mono", delegate
             {
                 Color before = roomViews[0].Chrome.Tone.Floor;
@@ -6425,6 +6651,7 @@ namespace HaemaPlan
         void OnKey(object s, KeyEventArgs e)
         {
             if (roomViews.Any(v => v.NameEditor != null && v.NameEditor.IsKeyboardFocusWithin)) return;       // a room's name is being typed: the keys are for that box
+            if (today != null && today.IsKeyboardFocusWithin) return;
             if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control) { search.Focus(); search.SelectAll(); e.Handled = true; }
             else if (e.Key == Key.Escape && search.Text.Length > 0) { search.Clear(); e.Handled = true; }
             else if (e.Key == Key.Enter && search.IsKeyboardFocused && search.Text.Trim().Length > 0)
@@ -6718,12 +6945,15 @@ namespace HaemaPlan
                 MenuItem send = MI("지금 쉬러 보내기", delegate { people.ForceBreak(idx); SetStatus(who.Name + " — " + Math.Round(who.BreakFor, 1) + "분 쉬고 와요"); });
                 send.IsEnabled = PersonSim.Kinds(who).Count > 0;
                 pm.Items.Add(send);
-                pm.Items.Add(MI("한마디 남기기… (1시간)", delegate { WriteNote(who); }));
+                MenuItem say = MI("한마디 남기기… (1시간)", delegate { WriteNote(who); });
+                say.IsEnabled = Plan.Me.Length == 0 || IsMe(who);
+                pm.Items.Add(say);
                 pm.Items.Add(MI("수정…", delegate { EditPerson(who); }));
                 pm.Items.Add(MI("삭제", delegate { Plan.People.Remove(who); ApplyPeople(); Save(); }));
                 ppl.Items.Add(pm);
             }
             if (Plan.People.Count > 0) ppl.Items.Add(new Separator());
+            ppl.Items.Add(MI("내 캐릭터 고르기…  ·  " + (Plan.Me.Length > 0 ? Esc(Plan.Me) : "아직 안 고름"), delegate { AskMe(false); }));
             ppl.Items.Add(MI("한마디 같이 보기…  ·  " + (Plan.NoteShare.Length == 0 ? "이 PC에만" : Notes.IsWeb(Plan.NoteShare) ? "웹 주소" : Esc(Plan.NoteShare)) + (noteError != null ? "  (지금 읽을 수 없음)" : ""), delegate { EditNoteShare(); }));
             int lunchA, lunchB;
             bool hasLunch = LunchSpot.ParseSpan(Plan.Lunch, out lunchA, out lunchB);
@@ -7092,7 +7322,14 @@ namespace HaemaPlan
             if (Plan.Pinned && !App.Quiet) Dispatcher.BeginInvoke(new Action(BringToFront), DispatcherPriority.ApplicationIdle);
             Dispatcher.BeginInvoke(new Action(delegate { calmStart = false; }), DispatcherPriority.ApplicationIdle);
             // the rooms a first run starts with are only a suggestion: ask what they should be called
-            if (welcome) Dispatcher.BeginInvoke(new Action(delegate { NameRooms(true); }), DispatcherPriority.ApplicationIdle);
+            // then "who are you?" once (one after the other: each is a window that waits for an answer)
+            bool askMe = !App.Quiet && !Plan.MeAsked && Plan.Me.Length == 0 && Plan.People.Count > 0;
+            if (welcome || askMe)
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    if (welcome) NameRooms(true);
+                    if (askMe) AskMe(true);
+                }), DispatcherPriority.ApplicationIdle);
         }
 
         // ---------------------------------------------------------- staying on in the background
