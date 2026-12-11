@@ -1177,6 +1177,9 @@ namespace HaemaPlan
         }
 
         // waypoints from inside room a to a spot outside
+        // where the smokers stand: outside the building, above the top wall, towards the right
+        public Point SmokeSpot { get { return new Point(Plan.Left + Plan.Width * 0.84, Plan.Top - 17); } }
+
         public List<Point> WayOut(int a, Point spot)
         {
             var path = new List<Point>();
@@ -2677,7 +2680,7 @@ namespace HaemaPlan
             double total = now.TimeOfDay.TotalMinutes;
             long round = (long)Math.Floor(total / every);
             long day = now.Year * 372 + now.Month * 31 + now.Day;
-            bool together = Mix(day * 1000 + round, 0) % 4 == 0;
+            bool together = Mix(day * 1000 + round, 0) % 4 == 0 || KindAt(w, now) == "smoke";       // the smokers go out together
             double start = usual;
             if (!together)
             {
@@ -2745,7 +2748,8 @@ namespace HaemaPlan
         }
         public Point Desk(CatMap map) { return Seat(map); }
         public const double OutGap = 62;        // between people standing outside
-        Point OutSpot(CatMap map) { Point o = map.Outside; return new Point(o.X, o.Y - OutGap * OutRank); }
+        // side by side in a row outside the top wall, turned to each other in pairs
+        Point OutSpot(CatMap map) { Point o = map.SmokeSpot; return new Point(o.X - OutGap * 0.6 * OutRank, o.Y); }
         void Speak(string text) { Say = text; SayT = 2.6; }
         bool Wanders { get { return Who.Habit == "wander"; } }
         // mostly at work: those with a desk get up every five to twelve minutes, even the one who likes to wander sits a while
@@ -2995,7 +2999,7 @@ namespace HaemaPlan
                     break;
                 case Mode.Out:
                     // those who go out at the same time stand in pairs, turned to each other
-                    Turn(OutRank % 2 == 1 ? Math.PI / 2 : (OutRank + 1 < OutMates ? -Math.PI / 2 : Math.PI), dt);
+                    Turn(OutRank % 2 == 1 ? 0 : (OutRank + 1 < OutMates ? Math.PI : Math.PI / 2), dt);
                     if (!breakNow && t > 2) GoIn(map);
                     break;
                 case Mode.Sip:
@@ -5716,7 +5720,7 @@ namespace HaemaPlan
                 DateTime now = new DateTime(2026, 1, 5, 9, 0, 0);
                 double outA = 0, outB = 0, walkA = 0, walkB = 0, pet = 0, sip = 0;
                 var seen = new HashSet<string>();
-                Rect world = new Rect(map.OutsideX - 30, map.Plan.Top - 10, map.Plan.Width + 80, map.Plan.Height + 60);
+                Rect world = new Rect(map.OutsideX - 30, map.Plan.Top - 40, map.Plan.Width + 80, map.Plan.Height + 90);
                 for (int i = 0; i < 3 * 3600 * 20; i++)
                 {
                     kitty.Step(0.05, null);
@@ -5824,7 +5828,7 @@ namespace HaemaPlan
                 DateTime now = new DateTime(2026, 1, 5, 11, 20, 0);
                 var ate = new double[sims.Count];
                 double seated = -1, cleared = -1;
-                Rect world = new Rect(map.OutsideX - 30, map.Plan.Top - 10, map.Plan.Width + 80, map.Plan.Height + 60);
+                Rect world = new Rect(map.OutsideX - 30, map.Plan.Top - 40, map.Plan.Width + 80, map.Plan.Height + 90);
                 for (int i = 0; i < 55 * 60 * 20; i++)       // 11:20 to 12:15
                 {
                     bool on = LunchSpot.On(690, 720, now);
@@ -5933,7 +5937,7 @@ namespace HaemaPlan
                 layer.SetMap(map);
                 layer.SetLunch("11:30-12:00", "");
                 if (layer.Lunch == null) throw new Exception("no table");
-                Rect world = new Rect(map.OutsideX - 30, map.Plan.Top - 10, map.Plan.Width + 80, map.Plan.Height + 60);
+                Rect world = new Rect(map.OutsideX - 30, map.Plan.Top - 40, map.Plan.Width + 80, map.Plan.Height + 90);
                 var rounds = new[]
                 {
                     new { Name = "coffee", Day = wed, From = many[0][0], To = many[0][1], Kind = Gather.Coffee, Pose = 7 },
@@ -6054,8 +6058,15 @@ namespace HaemaPlan
                     log.AppendLine("     study now: all seated after " + (int)seatedAt + " s, first one up " + (int)(upAt - seatedAt) + " s later");
                     if (seatedAt < 0 || upAt < 0 || upAt - seatedAt < 5 * 60 - 2 || upAt - seatedAt > 5 * 60 + 5) throw new Exception("'study now' should keep them seated 5 minutes: " + seatedAt + " / " + upAt);
                     // two smokers on the same hourly break go out together now and then, not every time
-                    var one = new Person { Name = "조끼", Break = "smoke", BreakEvery = 60, BreakFor = 5 };
-                    var two = new Person { Name = "파마", Break = "smoke", BreakEvery = 60, BreakFor = 5 };
+                    var one = new Person { Name = "조끼", Break = "coffee", BreakEvery = 60, BreakFor = 5 };
+                    var two = new Person { Name = "파마", Break = "coffee", BreakEvery = 60, BreakFor = 5 };
+                    var s1 = new Person { Name = "가", Break = "smoke", BreakEvery = 60, BreakFor = 5 };
+                    var s2 = new Person { Name = "나", Break = "smoke", BreakEvery = 60, BreakFor = 5 };
+                    for (int k = 0; k < 24 * 60; k += 1)
+                    {
+                        DateTime at = new DateTime(2026, 12, 3).AddMinutes(k);
+                        if (PersonSim.InBreak(s1, at) != PersonSim.InBreak(s2, at)) throw new Exception("the smokers did not go out together at " + at.ToString("HH:mm", CultureInfo.InvariantCulture));
+                    }
                     int hours = 0, both = 0, oneOut = 0, twoOut = 0;
                     for (int day = 0; day < 20; day++)
                         for (int hour = 9; hour < 18; hour++)
@@ -6072,7 +6083,7 @@ namespace HaemaPlan
                             if (a2) twoOut++;
                             if (same) both++;
                         }
-                    log.AppendLine("     two smokers: out together in " + both + " of " + hours + " hours; each went out in " + oneOut + " and " + twoOut);
+                    log.AppendLine("     two on coffee breaks: at the same time in " + both + " of " + hours + " hours; each went out in " + oneOut + " and " + twoOut);
                     if (oneOut != hours || twoOut != hours) throw new Exception("a smoker missed a break");
                     if (both < hours / 6 || both > hours / 2) throw new Exception("out together " + both + " of " + hours);
                 }
@@ -6135,6 +6146,46 @@ namespace HaemaPlan
                 }
                 finally { Store.FilePath = keep; Plan.NoteShare = shareWas; }
                 log.AppendLine("     notes in " + path);
+            });
+            step("smoking spot", delegate
+            {
+                // two smokers walk out to the spot above the top wall, stand there together, and come back
+                List<Person> keepPeople = Plan.People;
+                try
+                {
+                    Plan.People = new List<Person>
+                    {
+                        new Person { Name = "조끼", Outfit = "vest", Glasses = true, Break = "smoke", BreakEvery = 60, BreakFor = 5 },
+                        new Person { Name = "파마", Outfit = "vest", Hair = "perm", Color = "카키", Break = "smoke", BreakEvery = 60, BreakFor = 5 },
+                    };
+                    ApplyPeople();
+                    people.Active = true;       // (off for still pictures)
+                    UpdateLayout();
+                    CatMap map = cat.Map;
+                    DateTime clock = new DateTime(2026, 12, 3, 13, 40, 0);
+                    bool shot = false;
+                    double both = 0;
+                    for (int i = 0; i < 25 * 60 * 20; i++)
+                    {
+                        people.Tick(0.05, false, clock);
+                        if (people.Sims.All(x => x.ModeName == "Out"))
+                        {
+                            both += 0.05;
+                            foreach (PersonSim x in people.Sims)
+                                if (x.Pos.Y > map.Plan.Top || Math.Abs(x.Pos.X - map.SmokeSpot.X) > 60) throw new Exception(x.Who.Name + " smokes at " + x.Pos);
+                            if (!shot && both > 20) { UpdateLayout(); SavePng(root, IOPath.Combine(dir, "smoke-spot.png")); shot = true; }
+                        }
+                        clock = clock.AddSeconds(0.05);
+                    }
+                    log.AppendLine("     smoking spot: both out there together for " + (int)both + " s");
+                    if (both < 120) throw new Exception("not out together long enough: " + both);
+                    if (people.Sims.Any(x => x.ModeName == "Out")) throw new Exception("still outside");
+                }
+                finally
+                {
+                    Plan.People = keepPeople;
+                    ApplyPeople();
+                }
             });
             step("starter", delegate
             {
@@ -6888,9 +6939,9 @@ namespace HaemaPlan
         FrameworkElement BuildUpdateBar()
         {
             var st = (Style)FindResource("DlgBtn");
-            updateText = new TextBlock { FontSize = 11.5, Foreground = Ui.B(Ui.Ink), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 460 };
-            updateYes = new Button { Content = "업데이트", Style = st, Height = 22, MinWidth = 0, FontSize = 11.5, Background = Ui.B(Ui.Ink), Foreground = Brushes.White, Margin = new Thickness(10, 0, 0, 0) };
-            updateNo = new Button { Content = "나중에", Style = st, Height = 22, MinWidth = 0, FontSize = 11.5, Margin = new Thickness(5, 0, 0, 0) };
+            updateText = new TextBlock { FontSize = 14, Foreground = Ui.B(Ui.Ink), TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, MaxWidth = 380, Margin = new Thickness(0, 10, 0, 0) };
+            updateYes = new Button { Content = "지금 업데이트", Style = st, Height = 36, MinWidth = 130, FontSize = 13.5, Background = Ui.B(Ui.Ink), Foreground = Brushes.White };
+            updateNo = new Button { Content = "나중에", Style = st, Height = 36, MinWidth = 90, FontSize = 13.5, Margin = new Thickness(8, 0, 0, 0) };
             updateYes.Click += delegate { DoUpdate(); };
             updateNo.Click += delegate
             {
@@ -6898,17 +6949,26 @@ namespace HaemaPlan
                 pending = null;
                 updateBar.Visibility = Visibility.Collapsed;
             };
-            var sp = new StackPanel { Orientation = Orientation.Horizontal };
-            sp.Children.Add(new TextBlock { Text = "\uE896", FontFamily = Ui.Icons, FontSize = 12, Foreground = Ui.B(Ui.C(0xE0704A)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 7, 0) });
-            sp.Children.Add(updateText);
-            sp.Children.Add(updateYes);
-            sp.Children.Add(updateNo);
-            updateBar = new Border
+            var sp = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
+            sp.Children.Add(new Border
             {
-                Child = sp, Background = Brushes.White, BorderBrush = Ui.B(Ui.C(0xE0704A)), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14),
-                Padding = new Thickness(12, 2, 4, 2), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top,
-                Margin = new Thickness(0, 3, 0, 0), Visibility = Visibility.Collapsed
+                Width = 52, Height = 52, CornerRadius = new CornerRadius(26), Background = Ui.B(Ui.C(0xFDE7DD)), HorizontalAlignment = HorizontalAlignment.Center,
+                Child = new TextBlock { Text = "\uE896", FontFamily = Ui.Icons, FontSize = 24, Foreground = Ui.B(Ui.C(0xE0704A)), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+            });
+            sp.Children.Add(new TextBlock { Text = "새 버전이 나왔어요", FontFamily = Ui.Head, FontSize = 19, FontWeight = FontWeights.ExtraBold, Foreground = Ui.B(Ui.Ink), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 12, 0, 0) });
+            sp.Children.Add(updateText);
+            var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 18, 0, 0) };
+            btns.Children.Add(updateYes);
+            btns.Children.Add(updateNo);
+            sp.Children.Add(btns);
+            var card = new Border
+            {
+                Child = sp, Background = Brushes.White, BorderBrush = Ui.B(Ui.C(0xE0704A)), BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(18),
+                Padding = new Thickness(36, 26, 36, 24), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, MinWidth = 380,
+                Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 30, ShadowDepth = 6, Opacity = 0.28 }
             };
+            // over the whole plan, dimmed, so it cannot be missed
+            updateBar = new Border { Child = card, Background = Ui.B(Color.FromArgb(110, 40, 32, 26)), Visibility = Visibility.Collapsed };
             return updateBar;
         }
 
@@ -7075,7 +7135,7 @@ namespace HaemaPlan
         void ShowUpdate(Updater.Info info)
         {
             pending = info;
-            updateText.Text = "새 버전(" + Updater.Text(info.Version) + ")이 올라왔어요" + (info.Notes.Length > 0 ? "  ·  " + info.Notes : "");
+            updateText.Text = "지금 " + Updater.Text(Updater.Current) + "  →  새 버전 " + Updater.Text(info.Version) + (info.Notes.Length > 0 ? "\n\n" + info.Notes : "");
             updateYes.IsEnabled = updateNo.IsEnabled = true;
             updateBar.Visibility = Visibility.Visible;
             if (tray != null && !IsActive)
