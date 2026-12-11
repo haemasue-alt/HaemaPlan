@@ -884,8 +884,91 @@ namespace HaemaPlan
         }
     }
 
+    // The pantry and lobby: in the middle of the plan, open to the first corridor and reaching up into the floor of the
+    // rooms above (below their folders). Not a room: nothing can be put in it; everybody gathers there.
+    class LobbyView : FrameworkElement
+    {
+        public double HallH = 56, Reach = 150;
+        public double Width2 { get { return Math.Min(ActualWidth - 160, Math.Max(300, ActualWidth * 0.22)); } }
+        // the floor, in this element's coordinates (the element covers the first row of rooms and the corridor under it)
+        public Rect Area
+        {
+            get
+            {
+                double w = Width2, top = ActualHeight - HallH - Reach;
+                return new Rect(Math.Round((ActualWidth - w) / 2), Math.Round(top), Math.Round(w), Reach);
+            }
+        }
+
+        protected override HitTestResult HitTestCore(PointHitTestParameters p)
+        {
+            Rect a = Area;
+            return a.Contains(p.HitPoint) ? new PointHitTestResult(this, p.HitPoint) : null;
+        }
+
+        static void Plant(DrawingContext dc, Point c)
+        {
+            dc.DrawEllipse(Brushes.White, Ui.P(Tone.Look(Ui.C(0xB9C7A6)), 1.2), c, 9, 9);
+            Brush lf = Ui.B(Tone.Look(Ui.C(0xBFD8A5)));
+            dc.DrawEllipse(lf, null, new Point(c.X - 3.6, c.Y - 2.2), 3.8, 3.8);
+            dc.DrawEllipse(lf, null, new Point(c.X + 3.6, c.Y - 2.2), 3.8, 3.8);
+            dc.DrawEllipse(lf, null, new Point(c.X, c.Y + 3.4), 3.8, 3.8);
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            if (ActualWidth < 400 || ActualHeight < HallH + 60) return;
+            Rect a = Area;
+            const double T = 4;
+            Brush wall = Ui.B(Ui.Wall);
+            // the floor runs on into the corridor (over the bottom wall of the rooms above)
+            dc.DrawRectangle(Ui.B(Tone.Look(Ui.C(0xF3E6D2))), null, new Rect(a.X, a.Y, a.Width, a.Height + T + 1));
+            Pen tile = Ui.P(Tone.Look(Ui.C(0xE6D5BD)), 1);
+            for (double x = a.X + 24.5; x < a.Right; x += 24) dc.DrawLine(tile, new Point(x, a.Y + T), new Point(x, a.Bottom + T));
+            var rug = new Rect(a.X + 26, a.Y + 14, a.Width - 74, a.Height - 22);
+            if (rug.Width > 20 && rug.Height > 20) dc.DrawRoundedRectangle(Ui.B(Tone.Look(Ui.C(0xE9D2B4))), Ui.P(Tone.Look(Ui.C(0xD6B993)), 1), rug, 16, 16);
+            dc.DrawRectangle(wall, null, new Rect(a.X - T, a.Y - T, a.Width + 2 * T, T));       // walls round the three sides
+            dc.DrawRectangle(wall, null, new Rect(a.X - T, a.Y - T, T, a.Height + 2 * T));
+            dc.DrawRectangle(wall, null, new Rect(a.Right, a.Y - T, T, a.Height + 2 * T));
+            var lt = Ui.Text("탕비실 · 로비", Ui.Head, 11, FontWeights.Bold, Ui.B(Tone.Look(Ui.C(0xB08C62))));
+            dc.DrawText(lt, new Point(a.X + 10, a.Y + 6));
+            Plant(dc, new Point(a.X + 16, a.Bottom - 14));
+            // the pantry counter standing at the right end: the fridge, the coffee machine, the water and a sink
+            var counter = new Rect(a.Right - 26, a.Y + 6, 20, Math.Min(86, a.Height - 12));
+            dc.DrawRoundedRectangle(Ui.B(Tone.Look(Ui.C(0xFFFFFF))), Ui.P(Tone.Look(Ui.C(0xCDBFAE)), 1), counter, 3, 3);
+            dc.DrawRoundedRectangle(Ui.B(Tone.Look(Ui.C(0xEEF1F4))), Ui.P(Tone.Look(Ui.C(0xB5BEC8)), 1), new Rect(counter.X + 2, counter.Y + 2, 16, 20), 2, 2);
+            dc.DrawRoundedRectangle(Ui.B(Tone.Look(Ui.C(0x4A4744))), null, new Rect(counter.X + 3, counter.Y + 26, 14, 14), 2, 2);
+            dc.DrawEllipse(Ui.B(Tone.Look(Ui.C(0xC98A55))), null, new Point(counter.X + 10, counter.Y + 33), 3, 3);
+            dc.DrawEllipse(Ui.B(Tone.Look(Ui.C(0xBFE0F2))), Ui.P(Tone.Look(Ui.C(0x8DB8D3)), 0.8), new Point(counter.X + 10, counter.Y + 50), 6, 6);
+            if (counter.Height > 70) dc.DrawRoundedRectangle(Ui.B(Tone.Look(Ui.C(0xD9E6EE))), Ui.P(Tone.Look(Ui.C(0xA9BCC8)), 0.8), new Rect(counter.X + 3, counter.Y + 60, 14, Math.Min(18, counter.Height - 64)), 3, 3);
+        }
+    }
+
     class HallView : FrameworkElement
     {
+        // the first hall is wider and has the lobby in its middle: everybody gathers there to eat, study and trim the tree
+        public bool Lobby;
+        public const double LaneBand = 44;          // with a lobby the walkway runs along the top of the hall
+        public double LaneY { get { return Lobby ? LaneBand / 2 : ActualHeight / 2; } }
+        public Rect LobbyRect
+        {
+            get
+            {
+                double w = ActualWidth, h = ActualHeight, lw = Math.Min(w - 120, Math.Max(300, w * 0.34));
+                return new Rect(Math.Round((w - lw) / 2), LaneBand, Math.Round(lw), Math.Max(20, h - LaneBand - 8));
+            }
+        }
+        static readonly Brush LobbyFloor = Ui.B(Ui.C(0xF3E6D2)), Rug = Ui.B(Ui.C(0xE9D2B4)), Leaf = Ui.B(Ui.C(0xBFD8A5));
+        static readonly Pen LobbyEdge = Ui.P(Ui.C(0xD8C3A5), 1.2), RugEdge = Ui.P(Ui.C(0xD6B993), 1), PlantPen = Ui.P(Ui.C(0xB9C7A6), 1.2);
+
+        static void Plant(DrawingContext dc, Point c)
+        {
+            dc.DrawEllipse(Brushes.White, PlantPen, c, 9, 9);
+            dc.DrawEllipse(Leaf, null, new Point(c.X - 3.6, c.Y - 2.2), 3.8, 3.8);
+            dc.DrawEllipse(Leaf, null, new Point(c.X + 3.6, c.Y - 2.2), 3.8, 3.8);
+            dc.DrawEllipse(Leaf, null, new Point(c.X, c.Y + 3.4), 3.8, 3.8);
+        }
+
         protected override void OnRender(DrawingContext dc)
         {
             double w = ActualWidth, h = ActualHeight;
@@ -894,11 +977,22 @@ namespace HaemaPlan
             dc.DrawRectangle(Ui.B(Tone.Hall), null, new Rect(0, 0, w, h));
             Pen tile = Ui.P(Ui.C(0xE8E0D4), 1);
             for (double x = T + 28.5; x < w - T; x += 28) dc.DrawLine(tile, new Point(x, 0), new Point(x, h));
-            double mid = Math.Floor(h / 2) + 0.5;
+            double mid = Math.Floor(LaneY) + 0.5;
             dc.DrawLine(tile, new Point(T, mid), new Point(w - T, mid));
+            if (Lobby)
+            {
+                Rect lr = LobbyRect;
+                dc.DrawRoundedRectangle(Ui.B(Tone.Look(Ui.C(0xF3E6D2))), Ui.P(Tone.Look(Ui.C(0xD8C3A5)), 1.2), lr, 10, 10);
+                var rug = new Rect(lr.X + 40, lr.Y + 12, lr.Width - 80, lr.Height - 22);
+                if (rug.Width > 20 && rug.Height > 20) dc.DrawRoundedRectangle(Ui.B(Tone.Look(Ui.C(0xE9D2B4))), Ui.P(Tone.Look(Ui.C(0xD6B993)), 1), rug, 18, 18);
+                var lt = Ui.Text("로 비", Ui.Head, 11, FontWeights.Bold, Ui.B(Tone.Look(Ui.C(0xB08C62))));
+                dc.DrawText(lt, new Point(lr.X + 12, lr.Y + 8));
+                Plant(dc, new Point(lr.X + 18, lr.Bottom - 16));
+                Plant(dc, new Point(lr.Right - 18, lr.Bottom - 16));
+            }
 
             Brush wall = Ui.B(Ui.Wall);
-            double g = 30, gy = Math.Round((h - g) / 2), r = g / 2;
+            double g = 30, gy = Math.Round(LaneY - g / 2), r = g / 2;
             dc.DrawRectangle(wall, null, new Rect(0, 0, T, gy));
             dc.DrawRectangle(wall, null, new Rect(0, gy + g, T, h - gy - g));
             Pen leaf = Ui.P(Ui.Wall, 2), swing = Ui.P(Ui.A(Ui.Wall, 110), 1);
@@ -911,10 +1005,10 @@ namespace HaemaPlan
             Ui.WindowMark(dc, new Rect(w - T, 11, T, h - 22), false);
 
             var ft = Ui.Text("복 도", Ui.Head, 10.5, FontWeights.Bold, Ui.B(Ui.C(0xB3A99D)));
-            dc.DrawText(ft, new Point(T + r + 14, Math.Round((h - ft.Height) / 2)));
+            dc.DrawText(ft, new Point(T + r + 14, Math.Round(LaneY - ft.Height / 2)));
 
             // a pot plant by the window
-            Point c = new Point(w - T - 18, h / 2);
+            Point c = new Point(w - T - 18, LaneY);
             Pen pen = Ui.P(Ui.C(0xB9C7A6), 1.2);
             dc.DrawEllipse(Ui.B(Ui.C(0xFFFFFF)), pen, c, 9, 9);
             Brush lf = Ui.B(Ui.C(0xBFD8A5));
@@ -1227,6 +1321,8 @@ namespace HaemaPlan
         public List<string> Names = new List<string>();
         public List<Point> Seats = new List<Point>();
         public List<double> Floor = new List<double>();         // per room: the folders reach down to here, below it the floor is free
+        public int Lobby = -1;                                  // the lobby in the middle of the first hall (the last entry of Rooms), or -1
+        public int RealRooms { get { return Lobby >= 0 ? Lobby : Rooms.Count; } }
         // windows the cat may lie under: the spot on the floor, the window (middle of it, on the inside face of the wall),
         // the way the light falls (from the window into the room), how wide it is, which room, and how good a spot it is
         public List<Point> Suns = new List<Point>(), SunWin = new List<Point>();
@@ -2727,15 +2823,16 @@ namespace HaemaPlan
                 if (want.Length > 0 && string.Equals(name.Trim(), want.ToLowerInvariant(), StringComparison.Ordinal)) score += 1000000;
                 if (score > bestScore) { bestScore = score; best = i; }
             }
+            if (map.Lobby >= 0) best = map.Lobby;          // there is a lobby: everything happens there
             Rect room = map.Rooms[best];
             var spot = new LunchSpot { Room = best, Bounds = room };
             double top = FloorTop(map, best);
             // in the middle of the free floor; with width to spare a little to the left, clear of the furniture in the corner
-            double cx = room.Left + (room.Width >= len + 110 ? (room.Width - 76) / 2 : room.Width / 2);
+            double cx = room.Left + (best != map.Lobby && room.Width >= len + 110 ? (room.Width - 76) / 2 : room.Width / 2);
             double cy = room.Bottom - top >= 2 * half + 8 ? (top + room.Bottom) / 2 : room.Bottom - half + 14;
             cy = Math.Max(cy, room.Top + Math.Min(half, room.Height / 2));
             spot.Table = new Rect(Math.Round(cx - len / 2), Math.Round(cy - Depth / 2), len, Depth);
-            for (int k = 0; k < map.LaneY.Count; k++)
+            for (int k = 0; k < map.LaneY.Count && map.Lobby < 0; k++)
                 if (map.LaneHall[k]) { spot.InHall = true; spot.HallLane = k; spot.HallAt = new Point(Math.Round(map.Plan.Left + map.Plan.Width / 2), map.LaneY[k]); break; }
             for (int i = 0; i < n; i++)
             {
@@ -3223,7 +3320,7 @@ namespace HaemaPlan
             if (want.Length > 0)
                 for (int i = 0; i < map.Names.Count; i++)
                     if (string.Equals(map.Names[i], want, StringComparison.OrdinalIgnoreCase)) return i;
-            return index % map.Rooms.Count;
+            return index % Math.Max(1, map.RealRooms);
         }
 
         static double Norm(double a)
@@ -5199,6 +5296,7 @@ namespace HaemaPlan
         List<RoomView> roomViews = new List<RoomView>();
         List<Grid> rowGrids = new List<Grid>();
         List<HallView> hallViews = new List<HallView>();
+        LobbyView lobbyView;
         string snapshotPath, loadError;
         bool firstRun, calmStart = App.Quiet;
         WindowState shown = WindowState.Normal;     // maximized or not, remembered while the window is minimized
@@ -5519,6 +5617,16 @@ namespace HaemaPlan
                 planGrid.Children.Add(rg);
                 rowGrids.Add(rg);
             }
+            // the lobby, when there is a corridor: over the first row of rooms and the corridor below it
+            lobbyView = null;
+            if (n > 1)
+            {
+                lobbyView = new LobbyView { HallH = HallH };
+                Grid.SetRow(lobbyView, 0);
+                Grid.SetRowSpan(lobbyView, 2);
+                Panel.SetZIndex(lobbyView, 2);
+                planGrid.Children.Add(lobbyView);
+            }
             ApplySearch(false);
             Dispatcher.BeginInvoke(new Action(UpdateAxis), DispatcherPriority.Loaded);
         }
@@ -5729,10 +5837,34 @@ namespace HaemaPlan
             m.OutsideX = o.X - 17;
             foreach (HallView hv in hallViews)
             {
-                m.LaneY.Add(hv.TranslatePoint(new Point(0, 0), cat).Y + hv.ActualHeight / 2);
+                m.LaneY.Add(hv.TranslatePoint(new Point(0, 0), cat).Y + hv.LaneY);
                 m.LaneHall.Add(true);
             }
             int n = Plan.Rows.Count, halls = hallViews.Count;
+            Rect lobby = Rect.Empty;
+            if (lobbyView != null && lobbyView.ActualWidth > 0)
+            {
+                Rect a0 = lobbyView.Area;
+                double reach = 170;
+                foreach (RoomView rv in roomViews)
+                {
+                    if (rv.Row != Plan.Rows[0]) continue;
+                    double x0 = rv.TranslatePoint(new Point(0, 0), lobbyView).X;
+                    if (x0 + rv.ActualWidth < a0.Left || x0 > a0.Right) continue;
+                    reach = Math.Min(reach, rv.ActualHeight - rv.TilesBottom - 14);
+                }
+                // never over the folders of the rooms above: with too little room there is no lobby (the old way: a table in a room)
+                bool fits = reach >= 64;
+                reach = Store.Clamp(reach, 64, 170);
+                if (Math.Abs(reach - lobbyView.Reach) > 0.5) { lobbyView.Reach = reach; lobbyView.InvalidateVisual(); }
+                lobbyView.Visibility = fits ? Visibility.Visible : Visibility.Hidden;       // hidden keeps its size, so it comes back when the window grows
+                if (fits)
+                {
+                    Rect a = lobbyView.Area;
+                    Point lo = lobbyView.TranslatePoint(new Point(a.X, a.Y), cat);
+                    lobby = new Rect(lo.X, lo.Y, a.Width, a.Height);
+                }
+            }
             if (n % 2 == 1)
             {
                 m.LaneY.Add(m.Plan.Bottom + 17);
@@ -5745,7 +5877,10 @@ namespace HaemaPlan
                 double w = rv.ActualWidth, h = rv.ActualHeight;
                 m.Rooms.Add(new Rect(rp.X + ch.TL + 15, rp.Y + ch.TT + 15, Math.Max(4, w - ch.TL - ch.TR - 30), Math.Max(4, h - ch.TT - ch.TB - 30)));
                 m.Names.Add(rv.Room.Name);
-                m.Seats.Add(new Point(rp.X + ch.TL + 40, rp.Y + Math.Max(ch.TT + 30, h - ch.TB - 34)));
+                var desk = new Point(rp.X + ch.TL + 40, rp.Y + Math.Max(ch.TT + 30, h - ch.TB - 34));
+                if (!lobby.IsEmpty && desk.X > lobby.Left - 50 && desk.X < lobby.Right + 120 && desk.Y > lobby.Top - 26 && desk.Y < lobby.Bottom)
+                    desk = desk.X < lobby.Left + lobby.Width / 2 ? new Point(Math.Max(rp.X + ch.TL + 30, lobby.Left - 140), desk.Y) : new Point(lobby.Right + 30, desk.Y);       // not under the lobby
+                m.Seats.Add(desk);
                 m.Floor.Add(rp.Y + rv.TilesBottom);
                 double dx = rp.X + ch.DoorCenter(w);
                 int r = Plan.Rows.IndexOf(rv.Row);
@@ -5784,6 +5919,18 @@ namespace HaemaPlan
                 }
             }
             if (!m.SunWeight.Any(x => x > 0)) for (int i = 0; i < m.SunWeight.Count; i++) m.SunWeight[i] = 1;
+            // the lobby: open to the hall's walkway, everybody's gathering place
+            if (!lobby.IsEmpty)
+            {
+                var floor = new Rect(lobby.X + 12, lobby.Y + 22, Math.Max(4, lobby.Width - 50), Math.Max(4, lobby.Height - 22));       // below the name, clear of the pantry counter
+                m.Lobby = m.Rooms.Count;
+                m.Rooms.Add(floor);
+                m.Names.Add("로비");
+                m.Seats.Add(new Point(floor.X + floor.Width / 2, floor.Y + floor.Height / 2));
+                m.Floor.Add(floor.Top);
+                m.DoorIn.Add(new Point(floor.X + floor.Width / 2, floor.Top + 2));
+                m.Lane.Add(0);
+            }
             cat.SetMap(m);
             people.SetMap(m);
         }
