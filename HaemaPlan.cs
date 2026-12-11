@@ -1285,6 +1285,25 @@ namespace HaemaPlan
             return path;
         }
 
+        // from inside room a to a point on a corridor (lane)
+        public List<Point> WayToLane(int a, int lane, Point target)
+        {
+            var path = new List<Point>();
+            int la = Lane[a];
+            path.Add(DoorIn[a]);
+            path.Add(new Point(DoorIn[a].X, LaneY[la]));
+            if (la != lane)
+            {
+                if (LaneHall[la]) path.Add(new Point(Plan.Left + 18, LaneY[la]));
+                path.Add(new Point(OutsideX, LaneY[la]));
+                path.Add(new Point(OutsideX, LaneY[lane]));
+                if (LaneHall[lane]) path.Add(new Point(Plan.Left + 18, LaneY[lane]));
+            }
+            path.Add(new Point(target.X, LaneY[lane]));
+            path.Add(target);
+            return path;
+        }
+
         public bool Valid { get { return Rooms.Count > 0 && LaneY.Count > 0 && Plan.Width > 1 && Plan.Height > 1; } }
 
         public bool Same(CatMap o)
@@ -2598,6 +2617,12 @@ namespace HaemaPlan
         readonly List<double> tableFacing = new List<double>(), ringFacing = new List<double>();
         public bool TreeMode { get; private set; }
         public Point Center { get { return new Point(Table.X + Table.Width / 2, Table.Y + Table.Height / 2); } }
+        // the tree stands in the middle of the plan, in the corridor, when there is one
+        public bool InHall;
+        public int HallLane = -1;
+        public Point HallAt;
+        public Point TreeCenter { get { return InHall ? HallAt : Center; } }
+        public double TreeRadius { get { return InHall ? 25 : TreeR; } }
         public void UseTree(bool tree)
         {
             if (tableSeats.Count == 0) { tableSeats.AddRange(Seats); tableFacing.AddRange(Facing); MakeRing(); }
@@ -2610,7 +2635,18 @@ namespace HaemaPlan
         void MakeRing()
         {
             int n = tableSeats.Count;
-            Point c = Center;
+            Point c = TreeCenter;
+            if (InHall)
+            {
+                // in the corridor: on both sides of the tree, turned to it
+                for (int i = 0; i < n; i++)
+                {
+                    int side = i % 2 == 0 ? -1 : 1, k = i / 2;
+                    ringSeats.Add(new Point(c.X + side * (TreeRadius + 20 + 44 * k), c.Y + (k % 2 == 0 ? -4 : 5)));
+                    ringFacing.Add(side < 0 ? 0 : Math.PI);
+                }
+                return;
+            }
             for (int i = 0; i < n; i++)
             {
                 double a = -Math.PI / 2 + 2 * Math.PI * (i + 0.5) / n, r = TreeR + 26;
@@ -2699,6 +2735,8 @@ namespace HaemaPlan
             double cy = room.Bottom - top >= 2 * half + 8 ? (top + room.Bottom) / 2 : room.Bottom - half + 14;
             cy = Math.Max(cy, room.Top + Math.Min(half, room.Height / 2));
             spot.Table = new Rect(Math.Round(cx - len / 2), Math.Round(cy - Depth / 2), len, Depth);
+            for (int k = 0; k < map.LaneY.Count; k++)
+                if (map.LaneHall[k]) { spot.InHall = true; spot.HallLane = k; spot.HallAt = new Point(Math.Round(map.Plan.Left + map.Plan.Width / 2), map.LaneY[k]); break; }
             for (int i = 0; i < n; i++)
             {
                 bool up = i % 2 == 0;       // the upper side of the table
@@ -2714,6 +2752,7 @@ namespace HaemaPlan
         {
             var way = new List<Point>();
             Point s = Seats[seat];
+            if (TreeMode && InHall) { way.Add(s); return way; }
             if (TreeMode)
             {
                 // round the outside of the ring to one's own place
@@ -2902,8 +2941,8 @@ namespace HaemaPlan
 
         void DrawTree(DrawingContext dc, double anim)
         {
-            Point c = Center;
-            double done = Store.Clamp(TreeDone, 0, 1), R = TreeR;
+            Point c = TreeCenter;
+            double done = Store.Clamp(TreeDone, 0, 1), R = TreeRadius;
             dc.DrawEllipse(TreeShade, null, new Point(c.X + 3, c.Y + 5), R + 2, R + 2);
             // presents round the foot of the tree, more as Christmas comes
             int boxes = (int)Math.Round(done * 6);
@@ -3335,12 +3374,16 @@ namespace HaemaPlan
                 from = home;
                 entry = map.DoorIn[home];
             }
-            if (from != Lunch.Room)
+            if (Lunch.TreeMode && Lunch.InHall) way.AddRange(map.WayToLane(from, Lunch.HallLane, Lunch.Seats[Index]));     // out to the tree in the corridor
+            else
             {
-                entry = map.DoorIn[Lunch.Room];
-                way.AddRange(map.Way(from, Lunch.Room, entry));
+                if (from != Lunch.Room)
+                {
+                    entry = map.DoorIn[Lunch.Room];
+                    way.AddRange(map.Way(from, Lunch.Room, entry));
+                }
+                way.AddRange(Lunch.Approach(entry, Index));
             }
-            way.AddRange(Lunch.Approach(entry, Index));
             SetPath(way, Lunch.Room, Mode.Lunch);
             lunching = true;
             wasOut = false;
@@ -3353,6 +3396,17 @@ namespace HaemaPlan
         {
             lunching = false;
             var way = new List<Point>();
+            if (HasSeat(map) && Lunch.TreeMode && Lunch.InHall)
+            {
+                List<Point> back = map.WayToLane(home, Lunch.HallLane, Pos);
+                back.Reverse();
+                back.RemoveAt(0);
+                way.AddRange(back);
+                way.Add(Seat(map));
+                SetPath(way, home, Mode.Desk);
+                Speak(Pick(TreeChat));
+                return;
+            }
             if (HasSeat(map) && room == Lunch.Room) way.AddRange(Lunch.Leave(home == room ? Seat(map) : map.DoorIn[room], Index));
             if (home == room) way.Add(Seat(map));
             else way.AddRange(map.Way(room, home, Seat(map)));
