@@ -1,0 +1,131 @@
+{
+  "title": "해마 서버 평면도",
+  "cat": true,
+  "autoUpdate": true,
+  "background": true,
+  "autoStart": false,
+  "lunch": "11:30-12:00",
+  "lunchRoom": "",
+  "noteShare": "\\\\192.168.4.226\\bim\\99. 개인작업\\이수인\\old",
+  "updateShare": "\\\\192.168.4.226\\bim\\99. 개인작업\\이수인\\old\\HaemaPlan-update",
+  "coffeeTime": true,
+  "thursdayStudy": true,
+  "people": [
+    {
+      "name": "전건희",
+      "room": "프로젝트실",
+      "hair": "short",
+      "glasses": true,
+      "outfit": "vest",
+      "color": "",
+      "item": "",
+      "habit": "desk",
+      "break": "smoke",
+      "breakEvery": 60,
+      "breakFor": 5
+    },
+    {
+      "name": "신승아",
+      "room": "공유 라운지",
+      "hair": "long",
+      "glasses": false,
+      "outfit": "padding",
+      "color": "흰색",
+      "item": "lunchbag",
+      "habit": "wander",
+      "break": "none",
+      "breakEvery": 60,
+      "breakFor": 5
+    },
+    {
+      "name": "이수인",
+      "room": "자료실",
+      "hair": "bob",
+      "glasses": false,
+      "outfit": "shirt",
+      "color": "",
+      "item": "",
+      "habit": "desk",
+      "break": "cat,coffee",
+      "breakEvery": 60,
+      "breakFor": 3
+    },
+    {
+      "name": "엄희춘",
+      "room": "공유 라운지",
+      "hair": "perm",
+      "glasses": false,
+      "outfit": "vest",
+      "color": "카키",
+      "item": "",
+      "habit": "desk",
+      "break": "smoke",
+      "breakEvery": 60,
+      "breakFor": 5
+    }
+  ],
+  "todoShown": true,
+  "todo": [],
+  "rows": [
+    {
+      "height": 1.1,
+      "rooms": [
+        {
+          "name": "프로젝트실",
+          "color": "peach",
+          "decor": "table",
+          "width": 1.3,
+          "items": []
+        },
+        {
+          "name": "자료실",
+          "color": "mint",
+          "decor": "shelf",
+          "width": 1,
+          "items": []
+        }
+      ]
+    },
+    {
+      "height": 1,
+      "rooms": [
+        {
+          "name": "공유 라운지",
+          "color": "lavender",
+          "decor": "sofa",
+          "width": 1,
+          "items": [
+            {
+              "name": "HAEMA RAW Data",
+              "path": "\\\\192.168.4.20\\HAEMA RAW Data"
+            },
+            {
+              "name": "전체공유",
+              "path": "\\\\192.168.4.89\\전체공유"
+            }
+          ]
+        },
+        {
+          "name": "내 방",
+          "color": "rose",
+          "decor": "bed",
+          "width": 1.3,
+          "items": [
+            {
+              "name": "바탕화면",
+              "path": "{desktop}"
+            },
+            {
+              "name": "문서",
+              "path": "{documents}"
+            },
+            {
+              "name": "다운로드",
+              "path": "{downloads}"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

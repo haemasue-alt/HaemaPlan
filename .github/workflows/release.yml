@@ -8,6 +8,7 @@ on:
     paths:
       - HaemaPlan.cs
       - build.cmd
+      - team.start.json
       - app.ico
       - .github/workflows/release.yml
   workflow_dispatch:
@@ -28,7 +29,7 @@ jobs:
 
       - name: Build
         shell: cmd
-        run: call build.cmd 1.0.%GITHUB_RUN_NUMBER%
+        run: call build.cmd 1.0.%GITHUB_RUN_NUMBER% team.start.json
 
       # runs the program without showing it and exercises menus, dialogs, saving and the characters
       - name: Self-test

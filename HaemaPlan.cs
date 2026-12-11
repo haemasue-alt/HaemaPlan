@@ -70,6 +70,7 @@ namespace HaemaPlan
         public bool MeAsked;                            // asked once at the start already
         public bool Mono;                               // rooms, folders and halls in shades of grey (the people and the cat keep their colours)
         public string NoteShare = "";                   // a folder everybody can reach (a server share) or a web app address: the notes on the characters are kept there for all to see
+        public string UpdateShare = "";                 // a server folder with HaemaPlan.exe and version.txt: updates come from there too (when GitHub cannot be reached)
         public string NoteKey = "";                     // with a folder: the notes are kept encrypted with this, one file a day
         public bool Coffee = true, Study = true;        // coffee together now and then (more often on Wednesdays and Thursdays); on Thursdays the lunch hour is a study group
         public List<Person> People = new List<Person>();
@@ -136,6 +137,7 @@ namespace HaemaPlan
             p.Coffee = B(root, "coffeeTime", true);
             p.NoteShare = S(root, "noteShare", "").Trim();
             p.NoteKey = S(root, "noteKey", "").Trim();
+            p.UpdateShare = S(root, "updateShare", "").Trim();
             p.Mono = B(root, "mono", false);
             p.Me = S(root, "me", "").Trim();
             p.MeAsked = B(root, "meAsked", false);
@@ -250,6 +252,7 @@ namespace HaemaPlan
             sb.Append("  \"mono\": ").Append(p.Mono ? "true" : "false").Append(",\n");
             sb.Append("  \"noteShare\": ").Append(Q(p.NoteShare)).Append(",\n");
             sb.Append("  \"noteKey\": ").Append(Q(p.NoteKey)).Append(",\n");
+            sb.Append("  \"updateShare\": ").Append(Q(p.UpdateShare)).Append(",\n");
             sb.Append("  \"coffeeTime\": ").Append(p.Coffee ? "true" : "false").Append(",\n");
             sb.Append("  \"thursdayStudy\": ").Append(p.Study ? "true" : "false").Append(",\n");
             sb.Append("  \"people\": [");
@@ -2246,10 +2249,45 @@ namespace HaemaPlan
         public static string DayFile(DateTime localDay) { return DayPrefix + localDay.ToString("yyyyMMdd", CultureInfo.InvariantCulture) + DayExt; }
 
         public static string PathFor(string share) { return PathFor(share, DateTime.Now); }
+        // the key of a server folder: the one in plan.json if there is one, otherwise the folder's own key file, made by
+        // whoever comes first. Only those who can open the folder can read it (and so the notes): it never goes anywhere else.
+        public const string KeyName = "haemaplan-notes.key";
+        static string folderKey, folderKeyDir;
+        static void EnsureKey(string path)
+        {
+            if (Key.Length > 0) return;
+            string dir = IOPath.GetDirectoryName(path);
+            if (folderKey != null && folderKeyDir == dir) { Key = folderKey; return; }
+            string kf = IOPath.Combine(dir, KeyName);
+            if (!File.Exists(kf))
+            {
+                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                byte[] b = new byte[24];
+                using (var rng = new System.Security.Cryptography.RNGCryptoServiceProvider()) rng.GetBytes(b);
+                try
+                {
+                    using (var fs = new FileStream(kf, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        byte[] t = Encoding.ASCII.GetBytes(Convert.ToBase64String(b));
+                        fs.Write(t, 0, t.Length);
+                    }
+                }
+                catch (IOException) { }          // somebody else made it at the same moment: theirs counts
+            }
+            string k = "";
+            for (int i = 0; i < 20 && k.Length == 0; i++)
+            {
+                try { k = File.ReadAllText(kf, Encoding.ASCII).Trim(); } catch (IOException) { }
+                if (k.Length == 0) Thread.Sleep(50);
+            }
+            if (k.Length == 0) throw new Exception("한마디 열쇠 파일을 읽을 수 없어요");
+            folderKey = k; folderKeyDir = dir; Key = k;
+        }
+
         public static string PathFor(string share, DateTime localNow)
         {
             if (IsWeb(share)) return share.Trim();
-            if (Key.Length > 0 && !string.IsNullOrWhiteSpace(share))
+            if (!string.IsNullOrWhiteSpace(share))       // a server folder: always encrypted, one file a day
                 return IOPath.Combine(Environment.ExpandEnvironmentVariables(share.Trim()), DayFile(localNow));
             if (!string.IsNullOrWhiteSpace(share)) return IOPath.Combine(Environment.ExpandEnvironmentVariables(share.Trim()), FileName);
             return IOPath.Combine(IOPath.GetDirectoryName(IOPath.GetFullPath(Store.FilePath)), FileName);
@@ -2377,6 +2415,7 @@ namespace HaemaPlan
             string[] all;
             if (Sealed(path))
             {
+                EnsureKey(path);
                 byte[] blob;
                 using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 using (var ms = new MemoryStream()) { fs.CopyTo(ms); blob = ms.ToArray(); }
@@ -2406,7 +2445,7 @@ namespace HaemaPlan
             }
             string dir = IOPath.GetDirectoryName(path);
             if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-            if (Sealed(path)) { WriteSealed(path, name, text, utcNow); return; }
+            if (Sealed(path)) { EnsureKey(path); WriteSealed(path, name, text, utcNow); return; }
             var keep = new List<string>();
             if (File.Exists(path))
                 foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
@@ -3993,7 +4032,10 @@ namespace HaemaPlan
         public const string Repo = "haemasue-alt/HaemaPlan";
         public const string Site = "https://github.com/" + Repo;
 
-        public class Info { public Version Version; public string Tag = "", Sha256 = "", Notes = ""; }
+        public class Info { public Version Version; public string Tag = "", Sha256 = "", Notes = ""; public bool FromShare; }
+
+        // the team's server folder for updates (HaemaPlan.exe + version.txt), used besides GitHub
+        public static string Share = "";
 
         public static string ExePath { get { return System.Reflection.Assembly.GetExecutingAssembly().Location; } }
 
@@ -4036,19 +4078,60 @@ namespace HaemaPlan
             return info;
         }
 
+        // the newer of GitHub's latest release and the team's server folder; an error only when neither answers
         public static Info Check()
         {
-            using (System.Net.WebClient wc = Client())
-                return Parse(wc.DownloadString(Site + "/releases/latest/download/version.txt"));
+            Info web = null, share = null;
+            Exception failed = null;
+            try
+            {
+                using (System.Net.WebClient wc = Client())
+                    web = Parse(wc.DownloadString(Site + "/releases/latest/download/version.txt"));
+            }
+            catch (Exception ex) { failed = ex; }
+            try { share = FromShare(); }
+            catch (Exception ex) { if (failed == null) failed = ex; }
+            if (web == null && share == null && failed != null) throw failed;
+            if (share != null && (web == null || share.Version > web.Version)) return share;
+            return web;
+        }
+
+        public static Info FromShare()
+        {
+            if (string.IsNullOrWhiteSpace(Share)) return null;
+            string v = IOPath.Combine(Share, "version.txt");
+            if (!File.Exists(v) || !File.Exists(IOPath.Combine(Share, "HaemaPlan.exe"))) return null;
+            Info info = Parse(File.ReadAllText(v, Encoding.UTF8));
+            if (info != null) info.FromShare = true;
+            return info;
         }
 
         public static void Apply(Info info)
         {
             string exe = ExePath, fresh = exe + ".new";
             if (File.Exists(fresh)) File.Delete(fresh);
-            using (System.Net.WebClient wc = Client())
-                wc.DownloadFile(Site + "/releases/download/" + info.Tag + "/HaemaPlan.exe", fresh);
+            if (info.FromShare) File.Copy(IOPath.Combine(Share, "HaemaPlan.exe"), fresh, true);
+            else
+                using (System.Net.WebClient wc = Client())
+                    wc.DownloadFile(Site + "/releases/download/" + info.Tag + "/HaemaPlan.exe", fresh);
             Swap(exe, fresh, info.Sha256);
+        }
+
+        // A launcher newer than the copy in the server folder puts itself there, so those who cannot reach GitHub
+        // (a private repository) still get it. Exe first, version.txt last: a reader never sees a version without its file.
+        public static bool Seed(string note)
+        {
+            if (string.IsNullOrWhiteSpace(Share) || IsDev || !Directory.Exists(Share)) return false;
+            Info there = null;
+            try { there = FromShare(); } catch { }
+            if (there != null && there.Version >= Current) return false;
+            string exe = IOPath.Combine(Share, "HaemaPlan.exe"), temp = exe + "." + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp";
+            File.Copy(ExePath, temp, true);
+            string hash = Hash(temp);
+            if (File.Exists(exe)) File.Delete(exe);
+            File.Move(temp, exe);
+            File.WriteAllText(IOPath.Combine(Share, "version.txt"), Text(Current) + "\n" + hash + "\n" + (note ?? "") + "\n", new UTF8Encoding(false));
+            return true;
         }
 
         public static string Hash(string path)
@@ -4873,7 +4956,7 @@ namespace HaemaPlan
         public MainWindow(string snapshot)
         {
             snapshotPath = snapshot;
-            LoadPlan(); Tone.Mono = Plan.Mono; Notes.Key = Plan.NoteKey;
+            LoadPlan(); Tone.Mono = Plan.Mono; Notes.Key = Plan.NoteKey; Updater.Share = Plan.UpdateShare;
             AdoptTeamSettings();
 
             Title = Plan.Title;
@@ -5466,7 +5549,7 @@ namespace HaemaPlan
             if (p == null || p.Rows.Count == 0)
             {
                 Plan d = Store.Default();
-                if (p != null) { d.Title = p.Title; d.Left = p.Left; d.Top = p.Top; d.Width = p.Width; d.Height = p.Height; d.Pinned = p.Pinned; d.Maximized = p.Maximized; d.Cat = p.Cat; d.Opacity = p.Opacity; d.AutoUpdate = p.AutoUpdate; d.Background = p.Background; d.AutoStart = p.AutoStart; d.People = p.People; d.Todo = p.Todo; d.TodoShown = p.TodoShown; d.Lunch = p.Lunch; d.LunchRoom = p.LunchRoom; d.Coffee = p.Coffee; d.Study = p.Study; d.NoteShare = p.NoteShare; d.NoteKey = p.NoteKey; d.Mono = p.Mono; d.Me = p.Me; d.MeAsked = p.MeAsked; }
+                if (p != null) { d.Title = p.Title; d.Left = p.Left; d.Top = p.Top; d.Width = p.Width; d.Height = p.Height; d.Pinned = p.Pinned; d.Maximized = p.Maximized; d.Cat = p.Cat; d.Opacity = p.Opacity; d.AutoUpdate = p.AutoUpdate; d.Background = p.Background; d.AutoStart = p.AutoStart; d.People = p.People; d.Todo = p.Todo; d.TodoShown = p.TodoShown; d.Lunch = p.Lunch; d.LunchRoom = p.LunchRoom; d.Coffee = p.Coffee; d.Study = p.Study; d.NoteShare = p.NoteShare; d.NoteKey = p.NoteKey; d.UpdateShare = p.UpdateShare; d.Mono = p.Mono; d.Me = p.Me; d.MeAsked = p.MeAsked; }
                 p = d;
             }
             Plan = p;
@@ -5601,14 +5684,15 @@ namespace HaemaPlan
             if (snapshotPath == null) Store.KeepStarter();
             Plan team = Store.Starter();
             if (team == null) return;
+            if (team.UpdateShare.Length > 0 && Plan.UpdateShare != team.UpdateShare) { Plan.UpdateShare = team.UpdateShare; Updater.Share = Plan.UpdateShare; Save(); }
             if (team.NoteShare.Length == 0) return;
-            bool teamFolder = !Notes.IsWeb(team.NoteShare) && team.NoteKey.Length > 0;
+            bool teamFolder = !Notes.IsWeb(team.NoteShare);
             bool adopt = Plan.NoteShare.Length == 0
-                || (teamFolder && (Plan.NoteKey != team.NoteKey || Plan.NoteShare != team.NoteShare))     // the team moved its notes to a server folder
+                || (teamFolder && (Plan.NoteShare != team.NoteShare || (team.NoteKey.Length > 0 && Plan.NoteKey != team.NoteKey)))     // the team moved its notes to a server folder
                 || (Notes.IsWeb(team.NoteShare) && !Notes.IsWeb(Plan.NoteShare) && Plan.NoteKey.Length == 0);
             if (!adopt) return;
             Plan.NoteShare = team.NoteShare;
-            Plan.NoteKey = team.NoteKey;
+            if (team.NoteKey.Length > 0) Plan.NoteKey = team.NoteKey;
             Notes.Key = Plan.NoteKey;
             Save();
         }
@@ -6570,6 +6654,27 @@ namespace HaemaPlan
                 }
                 finally { Plan.Me = meWas; Plan.MeAsked = false; }
             });
+            step("update share", delegate
+            {
+                string keep = Updater.Share;
+                try
+                {
+                    Updater.Share = IOPath.Combine(dir, "업데이트 폴더");
+                    Directory.CreateDirectory(Updater.Share);
+                    if (Updater.FromShare() != null) throw new Exception("empty folder offered an update");
+                    Version newer = new Version(Updater.Current.Major, Updater.Current.Minor, Updater.Current.Build + 1, 0);
+                    File.WriteAllText(IOPath.Combine(Updater.Share, "version.txt"), Updater.Text(newer) + "\nabc\n폴더에서\n");
+                    File.WriteAllBytes(IOPath.Combine(Updater.Share, "HaemaPlan.exe"), new byte[100]);
+                    Updater.Info f = Updater.FromShare();
+                    if (f == null || !f.FromShare || f.Version != newer || f.Notes != "폴더에서") throw new Exception("reading the folder");
+                    if (Updater.Seed("x")) throw new Exception("put an older version over a newer one");
+                    File.WriteAllText(IOPath.Combine(Updater.Share, "version.txt"), "0.0.1\nabc\n\n");
+                    bool seeded = Updater.IsDev ? false : Updater.Seed("새 버전");
+                    if (!Updater.IsDev && (!seeded || Updater.FromShare().Version != Updater.Current || Updater.Hash(IOPath.Combine(Updater.Share, "HaemaPlan.exe")) != Updater.FromShare().Sha256)) throw new Exception("seeding the folder");
+                    log.AppendLine("     update folder: read " + Updater.Text(newer) + ", seeded " + seeded);
+                }
+                finally { Updater.Share = keep; }
+            });
             step("mono", delegate
             {
                 Color before = roomViews[0].Chrome.Tone.Floor;
@@ -6594,6 +6699,8 @@ namespace HaemaPlan
             step("notes", delegate
             {
                 if (Plan.People.Count == 0 || people.Sims.Count == 0) throw new Exception("needs people");
+                string keyAtStart = Notes.Key;
+                Notes.Key = "";         // first a folder without a key in plan.json: it makes its own key file
                 string share = IOPath.Combine(dir, "공유 폴더"), path = Notes.PathFor(share);
                 DateTime t0 = DateTime.UtcNow;
                 string a = Plan.People[0].Name, b = Plan.People[Math.Min(1, Plan.People.Count - 1)].Name;
@@ -6626,6 +6733,9 @@ namespace HaemaPlan
                     if (Store.Load().NoteShare != Plan.NoteShare) throw new Exception("noteShare round trip");
                 }
                 finally { Store.FilePath = keep; Plan.NoteShare = shareWas; }
+                if (!File.Exists(IOPath.Combine(share, Notes.KeyName)) || !path.EndsWith(".dat")) throw new Exception("a server folder without its key file, or unencrypted: " + path);
+                if (Encoding.UTF8.GetString(File.ReadAllBytes(path)).Contains("퇴근")) throw new Exception("readable in the folder's file");
+                share = IOPath.Combine(dir, "공유 폴더 2");
                 // with a key: one encrypted file a day, nothing readable in it, the day before swept away
                 string keyWas = Notes.Key;
                 try
@@ -6663,6 +6773,7 @@ namespace HaemaPlan
                 try { Notes.ParseWeb("<!DOCTYPE html><html>오류</html>"); } catch { refused = true; }
                 if (!refused || !Notes.IsWeb(" https://script.google.com/macros/s/x/exec") || Notes.IsWeb("\\\\server\\share")) throw new Exception("web address");
                 log.AppendLine("     notes in " + path);
+                Notes.Key = keyAtStart;
             });
             step("smoking spot", delegate
             {
@@ -7500,6 +7611,8 @@ namespace HaemaPlan
         void StartUp()
         {
             if (App.Updated) SetStatus("새 버전(" + Updater.Text(Updater.Current) + ")으로 업데이트했어요");
+            if (!App.Quiet || App.Updated)
+                ThreadPool.QueueUserWorkItem(delegate { try { Updater.Seed("새 버전"); } catch { } });
             if (Plan.Hidden) Plan.Hidden = false;
             // keep what a first run starts with (a team's starting plan above all), even if nothing is changed in it
             bool welcome = firstRun && !App.Quiet;
