@@ -1496,6 +1496,8 @@ namespace HaemaPlan
         // One tick of the window's animation clock. Returns true while the cat is on the move.
         // Sitting, loafing or asleep only the tail and the breathing move, so those are redrawn on the slow frames only.
         public bool Away;             // carrying somebody home (the people layer draws it then)
+        public Func<DateTime, Point?> Gathering;      // where it should be while everybody builds the igloo (null: its own life)
+        bool toMeet;
         public void Back() { Away = false; lastSlot = long.MinValue; InvalidateVisual(); }
 
         public bool Tick(double dt, Point? mouse, bool slowFrame)
@@ -1954,6 +1956,7 @@ namespace HaemaPlan
                 Pos = new Point(Map.Rooms[room].X + Map.Rooms[room].Width / 2, Map.Rooms[room].Y + Map.Rooms[room].Height * 0.65);
                 path.Clear();
             }
+            if (Gathering != null && Gathering(now).HasValue) return;       // with everybody at the igloo
             if (holdT > 0) return;          // somebody is stroking it: it stays for that
             double r = (h % 1000) / 1000.0;
             if (r < 0.14 && GoSun(false)) return;
@@ -1978,6 +1981,7 @@ namespace HaemaPlan
             if (petT > 0) petT -= dt;
             if (loveT > 0) loveT -= dt;
             headTurn += Store.Clamp(headWant - headTurn, -3.5 * dt, 3.5 * dt);
+            if (Meet()) return;
 
             // the patch of sunlight comes up as the cat gets to the window, and goes when it leaves
             bool sunny = mode == Mode.Bask || (errand == Errand.Sun && mode == Mode.Walk && path.Count <= 1);
@@ -2047,6 +2051,59 @@ namespace HaemaPlan
                     else Next();
                 }
             }
+        }
+
+        // the igloo: off to its place beside it, and there it loafs, grooms or sits until four
+        bool Meet()
+        {
+            Point? meet = Gathering != null ? Gathering(Clock()) : null;
+            if (!meet.HasValue || holdT > 0) { toMeet = false; return false; }
+            Point g = meet.Value;
+            if ((Pos - g).Length > 7)
+            {
+                if (mode != Mode.Walk || !toMeet) GoMeet(g);
+                return false;           // the walk itself goes on as usual
+            }
+            toMeet = false;
+            if (mode == Mode.Walk || mode == Mode.Stretch || mode == Mode.Bask || mode == Mode.Belly || mode == Mode.Sleep || t >= dur)
+            {
+                errand = Errand.None;
+                double r = rnd.NextDouble();
+                Begin(r < 0.55 ? Mode.Loaf : r < 0.8 ? Mode.Groom : Mode.Sit, 20 + rnd.NextDouble() * 25);
+                heading = Math.PI;          // turned to the igloo
+            }
+            return false;
+        }
+
+        void GoMeet(Point g)
+        {
+            errand = Errand.None;
+            wish = Errand.None;
+            napNext = false;
+            zoomLeft = 0;
+            rubLeft = 0;
+            toMeet = true;
+            int b = -1;
+            if (Map.Lobby >= 0 && Map.Lobby < Map.Rooms.Count && Map.Rooms[Map.Lobby].Contains(g)) b = Map.Lobby;
+            for (int i = 0; i < Map.Rooms.Count && b < 0; i++) if (Map.Rooms[i].Contains(g)) b = i;
+            if (b >= 0) { Go(b, 34, g); return; }
+            // in the corridor
+            int lane = 0;
+            for (int k = 1; k < Map.LaneY.Count; k++) if (Math.Abs(Map.LaneY[k] - g.Y) < Math.Abs(Map.LaneY[lane] - g.Y)) lane = k;
+            path.Clear();
+            int from;
+            if (room >= 0 && room < Map.Rooms.Count)
+            {
+                from = Map.Lane[room];
+                path.Add(Map.DoorIn[room]);
+                path.Add(new Point(Map.DoorIn[room].X, Map.LaneY[from]));
+            }
+            else from = Math.Min(Map.LaneY.Count - 1, Math.Max(0, -1 - room));
+            AlongLanes(from, lane, g.X);
+            path.Add(g);
+            destRoom = -1 - lane;
+            speed = 34;
+            BeginWalk();
         }
 
         // the light a window throws on the floor: two or three panes, slanting a little
@@ -2127,6 +2184,8 @@ namespace HaemaPlan
         static readonly Pen ChairEdge = Ui.P(Ui.C(0xA99F92), 0.8), Glass = Ui.P(Ui.C(0x1E1B1A), 1.5), GlassThin = Ui.P(Ui.C(0x1E1B1A), 0.8), Part = Ui.P(Ui.C(0x5E524C), 0.8),
             TagEdge = Ui.P(Ui.Line, 1), Cig = Ui.P(Colors.White, 1.5), Stick = Ui.P(Ui.C(0x8A6A4A), 0.8), BagEdge = Ui.P(Ui.C(0xC79A2C), 0.9), Strap = Ui.P(Ui.C(0xC79A2C), 1.3), CupEdge = Ui.P(Ui.C(0xA99F92), 0.7),
             PenBody = Ui.P(Ui.C(0x2F3B5C), 1.4), NoteEdge = Ui.P(Ui.C(0xE0B53C), 1.1);
+        static readonly Brush LunchSpotSnow = Ui.B(Ui.C(0xFAFCFF));
+        static readonly Pen SnowBlockEdge = Ui.P(Ui.C(0x9FB6CC), 0.8);
         static readonly Brush NoteBack = Ui.B(Ui.C(0xFFF1A8)), OrnamentA = Ui.B(Ui.C(0xE2483D)), OrnamentB = Ui.B(Ui.C(0xF2C230));
 
         public static readonly string[] ColorNames = { "흰색", "검정", "남색", "회색", "베이지", "카키", "빨강", "분홍", "하늘", "갈색" };
@@ -2176,7 +2235,7 @@ namespace HaemaPlan
 
             dc.PushTransform(new RotateTransform(deg));
             dc.PushTransform(new ScaleTransform(scale, scale));
-            if ((pose == 1 || pose >= 5) && pose != 9) dc.DrawRoundedRectangle(Chair, ChairEdge, new Rect(-14.5, -10.5, 17, 21), 5, 5);
+            if ((pose == 1 || pose >= 5) && pose != 9 && pose != 10) dc.DrawRoundedRectangle(Chair, ChairEdge, new Rect(-14.5, -10.5, 17, 21), 5, 5);
             else
             {
                 dc.DrawEllipse(Shoe, null, new Point(3.5 + 6 * s1, -5.2), 5, 3.1);
@@ -2214,9 +2273,9 @@ namespace HaemaPlan
                     ra = new Point(8.6 + 0.7 * Math.Sin(anim * 9), 7.4 + 0.6 * Math.Sin(anim * 6.1 + 1));
                 }
             }
-            else if (pose == 9)
+            else if (pose == 9 || pose == 10)
             {
-                // at the tree: the hands go up to the branches in turn, hanging things on them
+                // at the tree (or the igloo): the hands go up in turn, hanging things on the branches or laying a block
                 double up = Math.Max(0, Math.Sin(anim * 1.6)), up2 = Math.Max(0, Math.Sin(anim * 1.6 + 2.4));
                 la = new Point(7 + 5 * up2, -8.4 + 2 * up2);
                 ra = new Point(7 + 5 * up, 8.4 - 2 * up);
@@ -2263,6 +2322,7 @@ namespace HaemaPlan
             }
             else if (pose == 8 && doing != "type") dc.DrawLine(PenBody, new Point(rh.X - 1.6, rh.Y + 2.6), new Point(rh.X + 4.4, rh.Y - 2.8));      // a pen
             else if (pose == 9) dc.DrawEllipse(who.Name != null && who.Name.Length % 2 == 0 ? OrnamentA : OrnamentB, null, new Point(rh.X + 2.2, rh.Y), 2.4, 2.4);      // a bauble
+            else if (pose == 10) dc.DrawRoundedRectangle(LunchSpotSnow, SnowBlockEdge, new Rect(rh.X - 0.5, rh.Y - 2.8, 6, 5.6), 1.2, 1.2);      // a snow block
             dc.DrawEllipse(Skin, null, lh, 2.5, 2.5);
             dc.DrawEllipse(Skin, null, rh, 2.5, 2.5);
             dc.DrawEllipse(sleeve, sleeveEdge, la, arx, ary);
@@ -2772,7 +2832,23 @@ namespace HaemaPlan
     // What brings everybody to the table: lunch, coffee and a chat, or the study group.
     static class Gather
     {
-        public const int None = -1, Meal = 0, Coffee = 1, Study = 2, Tree = 3;
+        public const int None = -1, Meal = 0, Coffee = 1, Study = 2, Tree = 3, Igloo = 4;
+        public static bool Ring(int kind) { return kind == Tree || kind == Igloo; }        // standing round something in the middle instead of sitting at the table
+
+        // the last days of December, ten to four (lunch as usual): everybody builds an igloo together, a new one each day
+        public const int IglooFrom = 10 * 60, IglooTo = 16 * 60, IglooFirstDay = 23, IglooLastDay = 31;
+        public static bool IglooDay(DateTime now) { return now.Month == 12 && now.Day >= IglooFirstDay && now.Day <= IglooLastDay; }
+        public static bool IglooTime(DateTime now)
+        {
+            double m = now.TimeOfDay.TotalMinutes;
+            return IglooDay(now) && m >= IglooFrom && m < IglooTo;
+        }
+        // how far today's igloo has come: the last block goes on at half past three
+        public static double IglooDone(DateTime now)
+        {
+            if (!IglooDay(now)) return 1;
+            return Store.Clamp((now.TimeOfDay.TotalMinutes - IglooFrom) / (IglooTo - 30 - IglooFrom), 0.04, 1);
+        }
 
         // December: from the 12th to Christmas Day, 4 to 6 in the afternoon, the four of them put up the tree together
         public const int TreeFrom = 16 * 60, TreeTo = 18 * 60, TreeFirstDay = 11, TreeLastDay = 25;
@@ -2856,6 +2932,7 @@ namespace HaemaPlan
         {
             if (tree && TreeTime(now)) return Tree;
             if (lunchFrom >= 0 && LunchSpot.On(lunchFrom, lunchTo, now)) return study && now.DayOfWeek == DayOfWeek.Thursday ? Study : Meal;
+            if (tree && IglooTime(now)) return Igloo;
             return coffee && CoffeeOn(now, lunchFrom, lunchTo) ? Coffee : None;
         }
     }
@@ -3068,6 +3145,7 @@ namespace HaemaPlan
             if (show <= 0.01) return;
             dc.PushOpacity(Math.Min(1, show));
             if (kind == Gather.Tree) { DrawTree(dc, anim); dc.Pop(); return; }
+            if (kind == Gather.Igloo) { DrawIgloo(dc, anim); dc.Pop(); return; }
             dc.DrawRoundedRectangle(Shade, null, new Rect(Table.X + 2, Table.Y + 4, Table.Width, Table.Height), 10, 10);
             dc.DrawRoundedRectangle(Wood, WoodEdge, Table, 9, 9);
             dc.DrawRoundedRectangle(null, Grain, new Rect(Table.X + 3.5, Table.Y + 3.5, Table.Width - 7, Table.Height - 7), 6, 6);
@@ -3212,6 +3290,66 @@ namespace HaemaPlan
             }
             g.Freeze();
             return g;
+        }
+
+        // the igloo, seen from above: rings of snow blocks laid from the outside in (more of them as the day goes on),
+        // the entrance tunnel at the front, a few blocks waiting, snow drifting down
+        public static double IglooDone = 0.5;
+        static readonly Brush Snow = Ui.B(Ui.C(0xFAFCFF)), SnowLight = Ui.B(Ui.C(0xEEF4FA)), SnowGround = Ui.B(Color.FromArgb(175, 233, 241, 249)),
+            IglooShade = Ui.B(Color.FromArgb(40, 60, 80, 110)), Doorway = Ui.B(Ui.C(0x4A5A70)), Flake = Ui.B(Colors.White);
+        static readonly Pen BlockEdge = Ui.P(Ui.C(0xAFC3D6), 0.9), GroundEdge = Ui.P(Color.FromArgb(120, 170, 195, 220), 1), FlakeEdge = Ui.P(Color.FromArgb(110, 140, 170, 205), 0.5);
+
+        static StreamGeometry Block(Point c, double r0, double r1, double a0, double a1)
+        {
+            var g = new StreamGeometry();
+            using (StreamGeometryContext ctx = g.Open())
+            {
+                ctx.BeginFigure(new Point(c.X + r1 * Math.Cos(a0), c.Y + r1 * Math.Sin(a0)), true, true);
+                ctx.ArcTo(new Point(c.X + r1 * Math.Cos(a1), c.Y + r1 * Math.Sin(a1)), new Size(r1, r1), 0, false, SweepDirection.Clockwise, true, false);
+                ctx.LineTo(new Point(c.X + r0 * Math.Cos(a1), c.Y + r0 * Math.Sin(a1)), true, false);
+                ctx.ArcTo(new Point(c.X + r0 * Math.Cos(a0), c.Y + r0 * Math.Sin(a0)), new Size(r0, r0), 0, false, SweepDirection.Counterclockwise, true, false);
+            }
+            g.Freeze();
+            return g;
+        }
+
+        void DrawIgloo(DrawingContext dc, double anim)
+        {
+            Point c = TreeCenter;
+            double done = Store.Clamp(IglooDone, 0, 1), R = TreeRadius;
+            if (!InHall) dc.DrawEllipse(SnowGround, GroundEdge, c, R + 12, R + 10);         // trampled snow (in a corridor there is no room for it)
+            int[] per = { 14, 11, 8, 5 };
+            int total = per.Sum() + 1, placed = (int)Math.Round(done * total), k = 0;
+            if (placed > 0) dc.DrawEllipse(IglooShade, null, new Point(c.X + 2, c.Y + 3), R + 1, R + 1);
+            // the tunnel at the front, once the walls stand half way
+            double tunnel = Store.Clamp((done - 0.45) / 0.25, 0, 1);
+            if (tunnel > 0 && !InHall)
+            {
+                var t = new Rect(c.X - 8, c.Y + R * 0.55, 16, Math.Max(4, (R * 0.45 + 12) * tunnel));
+                dc.DrawRoundedRectangle(Snow, BlockEdge, t, 6, 6);
+                if (tunnel >= 1) dc.DrawEllipse(Doorway, null, new Point(c.X, t.Bottom - 5), 5, 3.4);
+            }
+            for (int ring = 0; ring < per.Length; ring++)
+            {
+                double r1 = R * (1 - ring * 0.24), r0 = R * (1 - (ring + 1) * 0.24), turn = ring * 0.35;
+                for (int i = 0; i < per[ring] && k < placed; i++, k++)
+                {
+                    double a0 = turn + 2 * Math.PI * i / per[ring], a1 = turn + 2 * Math.PI * (i + 1) / per[ring];
+                    dc.DrawGeometry(ring % 2 == 0 ? Snow : SnowLight, BlockEdge, Block(c, r0, r1, a0 + 0.025, a1 - 0.025));
+                }
+            }
+            if (placed >= total) dc.DrawEllipse(Snow, BlockEdge, c, R * 0.06 + 2.5, R * 0.06 + 2.5);     // the last block, on top
+            // blocks waiting to be laid, behind it
+            int waiting = InHall ? 0 : Math.Min(4, total - placed);
+            for (int i = 0; i < waiting; i++)
+                dc.DrawRoundedRectangle(Snow, BlockEdge, new Rect(c.X - 9 + (i % 2) * 9, c.Y - R - 21 + (i / 2) * 7, 8, 6), 1.5, 1.5);
+            // a few flakes drifting down
+            for (int i = 0; i < 8; i++)
+            {
+                double ph = (anim * 0.11 + i * 0.37) % 1;
+                double x = c.X - R - 12 + ((i * 53) % 100) / 100.0 * (2 * R + 24) + 4 * Math.Sin(anim * 0.9 + i);
+                dc.DrawEllipse(Flake, FlakeEdge, new Point(x, c.Y - R - 16 + ph * (2 * R + 32)), 1.5, 1.5);
+            }
         }
 
         void DrawTree(DrawingContext dc, double anim)
@@ -3375,7 +3513,7 @@ namespace HaemaPlan
                     case Mode.Out: return 3;
                     case Mode.Pet: return 4;
                     case Mode.Sip: return 5;
-                    case Mode.Lunch: return Meet == Gather.Coffee ? 7 : Meet == Gather.Study ? 8 : Meet == Gather.Tree ? 9 : 6;
+                    case Mode.Lunch: return Meet == Gather.Coffee ? 7 : Meet == Gather.Study ? 8 : Meet == Gather.Tree ? 9 : Meet == Gather.Igloo ? 10 : 6;
                 }
                 return 2;
             }
@@ -3388,10 +3526,10 @@ namespace HaemaPlan
         public void Chat(int k)
         {
             if (mode != Mode.Lunch || Meet == Gather.Meal) return;
-            string[] list = Meet == Gather.Study ? StudyChat : Meet == Gather.Tree ? TreeChat : CoffeeChat;
+            string[] list = Meet == Gather.Study ? StudyChat : Meet == Gather.Tree ? TreeChat : Meet == Gather.Igloo ? IglooChat : CoffeeChat;
             Speak(list[(k & 0x7fffffff) % list.Length]);
         }
-        public void Chat() { if (mode == Mode.Lunch && Meet != Gather.Meal) Speak(Pick(Meet == Gather.Study ? StudyChat : Meet == Gather.Tree ? TreeChat : CoffeeChat)); }
+        public void Chat() { if (mode == Mode.Lunch && Meet != Gather.Meal) Speak(Pick(Meet == Gather.Study ? StudyChat : Meet == Gather.Tree ? TreeChat : Meet == Gather.Igloo ? IglooChat : CoffeeChat)); }
         string Pick(string[] words) { return words[rnd.Next(words.Length)]; }
         public bool Seated { get { return mode == Mode.Desk || mode == Mode.Sip; } }
         public int RoomNow { get { return room; } }
@@ -3747,6 +3885,7 @@ namespace HaemaPlan
         static readonly string[] CoffeeBye = { "잘 마셨어요~", "다시 일하러~", "또 얘기해요~" };
         static readonly string[] StudyGo = { "스터디 가요~", "공부하러 가요~", "책 챙겨서~" };
         static readonly string[] StudySit = { "오늘은 어디부터죠?", "시작할까요~", "책 펴요~" };
+        static readonly string[] IglooChat = { "눈 벽돌 하나 더!", "여기 틈 막아요~", "춥다 추워 ㅋㅋ", "입구는 이쪽으로!", "단단하게 다져요", "야롱이 발자국 ㅋㅋ", "거의 다 됐다!", "안에 들어가 볼까요?", "핫초코 마시고 해요", "벽돌 모양 예쁘다", "한 층 더 올려요", "내일 또 쌓아요" };
         static readonly string[] TreeChat = { "여기 하나 더!", "전구 켜 볼까요?", "조금 더 왼쪽~", "예쁘다~", "줄 엉켰어요 ㅋㅋ", "별은 마지막에!", "리본 어디 있어요?", "사진 찍어요!", "메리 크리스마스~", "오너먼트 주세요", "반짝반짝✨", "내일 마저 해요" };
         static readonly string[] StudyChat = { "음…", "아하!", "여기 중요해요", "다음 장!", "질문 있어요", "필기 중…", "이건 왜 그렇죠?", "오~ 그렇구나", "밑줄 쫙", "한 번 더요" };
         static readonly string[] StudyBye = { "수고하셨어요~", "오늘은 여기까지!", "다음 주에 또~" };
@@ -3910,14 +4049,31 @@ namespace HaemaPlan
             return Gather.At(now, lunchFrom, lunchTo, CoffeeOn, StudyOn, TreeOn);
         }
 
+        // the cat's place while the igloo goes up (null at any other time)
+        public Point? MeetSpot(DateTime clock)
+        {
+            if (!Active || Lunch == null || Map == null || !Map.Valid || Sims.Count == 0 || GatherNow(clock) != Gather.Igloo) return null;
+            Point c = Lunch.TreeCenter;
+            double R = Lunch.TreeRadius;
+            if (Lunch.InHall)
+            {
+                double right = c.X + R + 64;
+                if (Lunch.TreeMode) foreach (Point p in Lunch.Seats) right = Math.Max(right, p.X);
+                return new Point(Math.Min(Map.Plan.Right - 24, right + 30), c.Y + 3);
+            }
+            return new Point(Store.Clamp(c.X + R + 18, Lunch.Bounds.Left + 8, Lunch.Bounds.Right - 8), Store.Clamp(c.Y + 4, Lunch.Bounds.Top + 8, Lunch.Bounds.Bottom - 8));
+        }
+
         // "now", for a look at it
         // The time counts from the moment everybody has sat down (walking over takes a minute or so); if somebody
         // never gets there, it ends anyway once GatherMax minutes are up.
         public const double GatherMax = 4;
         double forceStay;
+        DateTime forceFrom = DateTime.MinValue;
         public void Force(int kind, double minutes)
         {
             forcedKind = kind;
+            forceFrom = DateTime.Now;
             forceStay = minutes > 0 ? minutes : 0;
             lunchForced = minutes > 0 ? DateTime.Now.AddMinutes(GatherMax + minutes) : DateTime.MinValue;
         }
@@ -3930,7 +4086,7 @@ namespace HaemaPlan
             if (on && Lunch != null && Map != null && Map.Valid)
             {
                 tableKind = kind;
-                Lunch.UseTree(kind == Gather.Tree);
+                Lunch.UseTree(Gather.Ring(kind));
                 foreach (PersonSim s in Sims) { s.Meet = kind; s.SitAtLunch(Map); }
                 for (int i = 0; i < Sims.Count; i += 3) Sims[i].Chat();     // a word or two, for the picture
                 tableShow = 1;
@@ -3973,9 +4129,9 @@ namespace HaemaPlan
         // Small talk over coffee, and the odd word at the study group: one at a time, and not the same one twice running.
         void Talk(double dt, int kind)
         {
-            if (kind != Gather.Coffee && kind != Gather.Study && kind != Gather.Tree) return;
+            if (kind != Gather.Coffee && kind != Gather.Study && kind != Gather.Tree && kind != Gather.Igloo) return;
             // who speaks and what, by the clock: the same on every screen
-            double period = kind == Gather.Study ? 4 : kind == Gather.Tree ? 3.5 : 3;
+            double period = kind == Gather.Study ? 4 : kind == Gather.Igloo ? 4 : kind == Gather.Tree ? 3.5 : 3;
             long bucket = (long)Math.Floor(talkClock.TimeOfDay.TotalSeconds / period) + (talkClock.Year * 372L + talkClock.Month * 31 + talkClock.Day) * 100000;
             if (bucket == lastBucket) return;
             lastBucket = bucket;
@@ -4004,9 +4160,10 @@ namespace HaemaPlan
                 forceStay = 0;
             }
             bool lunch = kind != Gather.None;
-            if (lunch && Lunch != null && !Sims.Any(x => x.AtLunch && x.Meet != kind)) Lunch.UseTree(kind == Gather.Tree);
+            if (lunch && Lunch != null && !Sims.Any(x => x.AtLunch && x.Meet != kind)) Lunch.UseTree(Gather.Ring(kind));
             if (lunch) tableKind = kind;
             LunchSpot.TreeDone = Gather.TreeDone(clock);
+            LunchSpot.IglooDone = clock < lunchForced && forcedKind == Gather.Igloo ? 0.3 + 0.65 * Store.Clamp((clock - forceFrom).TotalMinutes / 4, 0, 1) : Gather.IglooDone(clock);
             talkClock = clock;
             Talk(Math.Min(dt, 0.1), kind);
             foreach (PersonSim s in Sims)
@@ -4027,6 +4184,7 @@ namespace HaemaPlan
             steam += d;
             if (StepVisit(d, clock)) moving = true;
             if (StepRide(d, clock)) moving = true;
+            if (StepKid(d, clock, kind)) moving = true;
             if (moving || slowFrame) InvalidateVisual();
             return moving;
         }
@@ -4343,6 +4501,125 @@ namespace HaemaPlan
             visitGait += step * 0.3;
         }
 
+        // ------------------------------------------------ the little one at the igloo
+        // While the igloo goes up she is there too, beside the one she visits (at lunch as well): in at ten, home at four.
+        int kidPhase;           // 0 away, 1 coming in, 2 there, 3 going home
+        Point kidPos;
+        double kidHeading, kidGait, kidAnim, kidSayT;
+        string kidSay;
+        List<Point> kidPath = new List<Point>();
+        long kidBucket = -1;
+        public int KidPhase { get { return kidPhase; } }
+        static readonly string[] KidLines = { "나도 할래!", "눈 뭉치 받아요~", "우와 크다!", "여기 구멍 났어요!", "내 방은 여기!", "눈사람도 만들래!", "차가워~ ㅋㅋ" };
+
+        Point KidSpot(PersonSim target)
+        {
+            if (Lunch == null || target.Index >= Lunch.Seats.Count) return new Point(target.Pos.X + 22, target.Pos.Y);
+            Point s = Lunch.Seats[target.Index];
+            if (Lunch.InHall) return new Point(s.X + (s.X < Lunch.TreeCenter.X ? -24 : 24), s.Y + 6);
+            double f = Lunch.Facing[target.Index];
+            var p = new Point(s.X - 24 * Math.Sin(f), s.Y + 24 * Math.Cos(f));
+            return new Point(Store.Clamp(p.X, Lunch.Bounds.Left + 6, Lunch.Bounds.Right - 6), Store.Clamp(p.Y, Lunch.Bounds.Top + 6, Lunch.Bounds.Bottom - 6));
+        }
+
+        // from the entrance to the room where they meet (without the entrance itself)
+        List<Point> KidWayIn()
+        {
+            var way = new List<Point>();
+            if (Lunch.InHall && Lunch.HallLane >= 0 && Lunch.HallLane < Map.LaneY.Count) way.Add(new Point(Map.OutsideX, Map.LaneY[Lunch.HallLane]));
+            else if (Lunch.Room >= 0 && Lunch.Room < Map.Rooms.Count)
+            {
+                way = Map.WayOut(Lunch.Room, Map.Outside);
+                way.Reverse();
+                way.RemoveAt(0);
+            }
+            return way;
+        }
+
+        bool StepKid(double dt, DateTime clock, int kind)
+        {
+            PersonSim target = VisitTarget();
+            if (Map == null || !Map.Valid || Lunch == null || target == null || (Visitor ?? "").Trim().Length == 0 || visitPhase != 0) { kidPhase = 0; return false; }
+            double m = clock.TimeOfDay.TotalMinutes;
+            bool hours = Gather.IglooTime(clock);
+            bool want = kind == Gather.Igloo || (kidPhase != 0 && hours && kind != Gather.None);
+            if (kidSayT > 0) kidSayT -= dt;
+            kidAnim += dt;
+            Point spot = KidSpot(target);
+            if (kidPhase == 0)
+            {
+                if (!want) return false;
+                if (!hours || m - Gather.IglooFrom < 3)
+                {
+                    // asked for now, or the morning has only just begun: in she comes
+                    kidPos = Map.Outside;
+                    kidPath = KidWayIn();
+                    kidPhase = 1;
+                    kidSay = "이글루 만들러 왔어요~"; kidSayT = 2.6;
+                }
+                else { kidPos = spot; kidPhase = 2; }           // started later in the day: she is already there
+                return true;
+            }
+            if (kidPhase == 1)
+            {
+                if (kidPath.Count > 0)
+                {
+                    if ((kidPath[0] - kidPos).Length < 2.5) kidPath.RemoveAt(0); else KidWalk(kidPath[0], dt, 62);
+                    return true;
+                }
+                if ((spot - kidPos).Length < 2.5) kidPhase = 2; else KidWalk(spot, dt, 62);
+                return true;
+            }
+            if (kidPhase == 2)
+            {
+                if (!want)
+                {
+                    kidPhase = 3;
+                    kidPath = KidWayIn();
+                    kidPath.Reverse();
+                    kidPath.Add(Map.Outside);
+                    kidSay = "내일 또 올게요~"; kidSayT = 2.4;
+                    return true;
+                }
+                if ((spot - kidPos).Length > 2.5) { KidWalk(spot, dt, 50); return true; }
+                Point look = kind == Gather.Igloo ? Lunch.TreeCenter : target.Pos;
+                kidHeading = Math.Atan2(look.Y - kidPos.Y, look.X - kidPos.X);
+                // a word now and then, by the clock (the same on every screen)
+                long b = (long)Math.Floor(clock.TimeOfDay.TotalSeconds / 9);
+                if (kind == Gather.Igloo && b != kidBucket)
+                {
+                    kidBucket = b;
+                    uint h = PersonSim.Hash(b * 7 + 3);
+                    if (h % 4 == 0) { kidSay = KidLines[(h >> 4) % (uint)KidLines.Length]; kidSayT = 2.6; }
+                }
+                return kidSayT > 0;
+            }
+            // home again
+            if (kidPath.Count == 0) { kidPhase = 0; return true; }
+            if ((kidPath[0] - kidPos).Length < 2.5) kidPath.RemoveAt(0); else KidWalk(kidPath[0], dt, 62);
+            return true;
+        }
+
+        void KidWalk(Point to, double dt, double speed)
+        {
+            Vector d = to - kidPos;
+            double dist = d.Length, step = Math.Min(speed * dt, dist);
+            if (dist < 0.01) return;
+            kidHeading = Math.Atan2(d.Y, d.X);
+            kidPos = new Point(kidPos.X + d.X / dist * step, kidPos.Y + d.Y / dist * step);
+            kidGait += step * 0.3;
+        }
+
+        void DrawKid(DrawingContext dc)
+        {
+            PersonSim target = VisitTarget();
+            if (kidPhase == 0 || visitPhase != 0 || target == null) return;
+            var kid = new Person { Name = Visitor, Hair = "bob", Outfit = "shirt", Color = "분홍" };
+            int pose = kidPhase != 2 ? 0 : tableKind == Gather.Igloo && tableShow > 0.5 ? 10 : 2;
+            if (kidPhase == 2 && (KidSpot(target) - kidPos).Length > 2.5) pose = 0;
+            PersonArt.Draw(dc, kidPos, kidHeading, kid, pose, kidGait, kidAnim, Scale * 0.72, kidSayT > 0 ? kidSay : null, "", false, false, ActualWidth - kidPos.X);
+        }
+
         static readonly Brush HeartRed = Ui.B(Ui.C(0xF0506E));
         static void Heart(DrawingContext dc, Point c, double r)
         {
@@ -4390,6 +4667,7 @@ namespace HaemaPlan
                     s.Pose == 8 && s.Index % 3 == 1 ? "type" : s.Doing, s.Pose >= 6 && s.Heading > 0, note != null, ActualWidth - s.Pos.X);        // at the study group every third place has a laptop
             }
             DrawVisit(dc);
+            DrawKid(dc);
             PersonArt.Collect = null;
             PersonArt.DrawBubbles(dc, bubbles, ActualWidth);
         }
@@ -5895,6 +6173,7 @@ namespace HaemaPlan
             host.Children.Add(cat);
             people = new PeopleLayer { Cat = cat };
             cat.People = people;
+            cat.Gathering = t => people.MeetSpot(t);
             host.Children.Add(people);
             host.Children.Add(BuildUpdateBar());
             todo = new TodoPanel(Plan, delegate { Save(); });
@@ -7553,6 +7832,67 @@ namespace HaemaPlan
                     ApplyPeople();
                 }
             });
+            step("igloo", delegate
+            {
+                int lf = 11 * 60 + 30, lt = 12 * 60;
+                Func<int, int, int, int> at = (d, h, mi) => Gather.At(new DateTime(2026, 12, d, h, mi, 0), lf, lt, true, true, true);
+                if (at(23, 10, 5) != Gather.Igloo || at(31, 15, 59) != Gather.Igloo || at(23, 11, 40) != Gather.Meal || at(23, 16, 1) == Gather.Igloo || at(22, 11, 0) == Gather.Igloo
+                    || Gather.At(new DateTime(2027, 1, 2, 11, 0, 0), lf, lt, true, true, true) == Gather.Igloo || Gather.At(new DateTime(2026, 12, 24, 11, 0, 0), lf, lt, true, true, false) == Gather.Igloo)
+                    throw new Exception("igloo hours");
+                if (Gather.IglooDone(new DateTime(2026, 12, 23, 10, 0, 0)) > 0.1 || Gather.IglooDone(new DateTime(2026, 12, 23, 13, 0, 0)) <= Gather.IglooDone(new DateTime(2026, 12, 23, 11, 0, 0))
+                    || Gather.IglooDone(new DateTime(2026, 12, 23, 15, 45, 0)) < 0.99) throw new Exception("the igloo does not grow");
+                // at ten everybody goes there, the little one comes in and the cat sits beside it; at four they all go
+                var folkI = new List<Person> { new Person { Name = "가" }, new Person { Name = "아빠" }, new Person { Name = "다" } };
+                var kitty = new CatLayer(9) { Active = true };
+                DateTime clock = new DateTime(2026, 12, 23, 9, 59, 0);
+                kitty.Clock = () => clock;
+                var lay = new PeopleLayer { Active = true, CoffeeOn = false, Cat = kitty, Visitor = "꼬마", VisitTo = "아빠", CatName = "야롱" };
+                kitty.People = lay;
+                kitty.Gathering = t => lay.MeetSpot(t);
+                lay.SetPeople(folkI, 91);
+                lay.SetMap(cat.Map);
+                kitty.SetMap(cat.Map);
+                lay.SetLunch("11:30-12:00", "");
+                double seated = -1, kidThere = -1, catThere = -1;
+                for (int i = 0; i < 7 * 60 * 20; i++)
+                {
+                    kitty.Step(0.05, null);
+                    lay.Tick(0.05, false, clock);
+                    double sec = i * 0.05;
+                    if (seated < 0 && lay.Sims.All(x => x.AtTable)) seated = sec;
+                    if (kidThere < 0 && lay.KidPhase == 2) kidThere = sec;
+                    Point? meet = lay.MeetSpot(clock);
+                    if (catThere < 0 && meet.HasValue && (kitty.Pos - meet.Value).Length < 8) catThere = sec;
+                    clock = clock.AddSeconds(0.05);
+                }
+                log.AppendLine("     igloo at 10:00: everybody there after " + (int)(seated - 60) + " s, the little one " + (int)(kidThere - 60) + " s, the cat " + (int)(catThere - 60) + " s");
+                if (seated < 0 || kidThere < 0 || catThere < 0) throw new Exception("not all at the igloo: " + seated + " / " + kidThere + " / " + catThere);
+                Point? still = lay.MeetSpot(clock);
+                if (!still.HasValue || (kitty.Pos - still.Value).Length > 10) throw new Exception("the cat wandered off the igloo");
+                clock = new DateTime(2026, 12, 23, 15, 59, 0);
+                for (int i = 0; i < 5 * 60 * 20; i++) { kitty.Step(0.05, null); lay.Tick(0.05, false, clock); clock = clock.AddSeconds(0.05); }
+                if (lay.KidPhase != 0 || lay.MeetSpot(clock).HasValue || lay.Sims.Any(x => x.AtLunch)) throw new Exception("still at the igloo after four: " + lay.KidPhase);
+                // a picture, half built
+                if (people.Sims.Count > 0)
+                {
+                    string keepV = people.Visitor, keepT = people.VisitTo;
+                    people.Visitor = "다솜"; people.VisitTo = people.Sims[Math.Min(1, people.Sims.Count - 1)].Who.Name;
+                    people.Active = true; cat.Active = true;
+                    people.Force(Gather.Igloo, 5);
+                    DateTime c2 = DateTime.Now;
+                    for (int i = 0; i < 100 * 20; i++) { cat.Step(0.05, null); people.Tick(0.05, false, c2); c2 = c2.AddSeconds(0.05); }
+                    Visibility barWas = updateBar.Visibility;
+                    updateBar.Visibility = Visibility.Collapsed;
+                    UpdateLayout();
+                    SavePng(root, IOPath.Combine(dir, "igloo.png"));
+                    updateBar.Visibility = barWas;
+                    people.Force(Gather.Igloo, 0);
+                    for (int i = 0; i < 3 * 60 * 20 && (people.KidPhase != 0 || people.Sims.Any(x => x.AtLunch)); i++) { cat.Step(0.05, null); people.Tick(0.05, false, c2); c2 = c2.AddSeconds(0.05); }
+                    people.Visitor = keepV; people.VisitTo = keepT;
+                    people.Active = false; cat.Active = false;
+                    ApplyPeople();
+                }
+            });
             step("visitor", delegate
             {
                 {
@@ -8551,6 +8891,9 @@ namespace HaemaPlan
             MenuItem treeNow = MI("지금 트리 꾸미기 (5분)  ·  12/25까지 매일 16~18시 중 30분" + (Gather.TreeTime(DateTime.Today.AddHours(17)) || (DateTime.Today.Month == 12 && DateTime.Today.Day >= Gather.TreeFirstDay && DateTime.Today.Day <= Gather.TreeLastDay) ? "  ·  오늘 " + Gather.TreeText(DateTime.Today) : ""), delegate { people.Force(Gather.Tree, 5); SetStatus("다 같이 모여서 크리스마스 트리를 꾸며요"); });
             treeNow.IsEnabled = Plan.People.Count > 0;
             ppl.Items.Add(treeNow);
+            MenuItem iglooNow = MI("지금 이글루 만들기 (5분)  ·  12/31까지 매일 10~16시 (점심은 그대로)", delegate { people.Force(Gather.Igloo, 5); SetStatus("다 같이 모여서 이글루를 만들어요" + (Plan.Visitor.Length > 0 ? "  ·  " + Plan.Visitor + "도 와요" : "")); });
+            iglooNow.IsEnabled = Plan.People.Count > 0;
+            ppl.Items.Add(iglooNow);
             if (Plan.RideHome.Length > 0)
             {
                 MenuItem rideNow = MI("지금 " + Esc(Plan.RideHome) + " " + (Plan.CatName.Length > 0 ? Esc(Plan.CatName) : "고양이") + " 타고 퇴근해 보기  ·  매일 " + (Plan.RideAt.Length > 0 ? Esc(Plan.RideAt) : "-"),
@@ -9372,6 +9715,7 @@ namespace HaemaPlan
                 else if (args[i] == "--coffee") ShotKind = Gather.Coffee;
                 else if (args[i] == "--study") ShotKind = Gather.Study;
                 else if (args[i] == "--tree") ShotKind = Gather.Tree;
+                else if (args[i] == "--igloo") ShotKind = Gather.Igloo;
                 else if (args[i] == "--probe" && i + 1 < args.Length) ProbePath = args[++i];
                 else if (args[i] == "--plan" && i + 1 < args.Length) { PlanArg = IOPath.GetFullPath(args[++i]); Store.FilePath = PlanArg; }
                 else if (args[i] == "--quiet") Quiet = true;
