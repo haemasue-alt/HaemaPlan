@@ -4196,6 +4196,7 @@ namespace HaemaPlan
         public int RideMinute = -1;
         int ridePhase;              // 0 nothing, 1 the cat comes, 2 climbing on, 3 riding (out, or round the office), 4 getting off again
         bool rideTour;              // this time only a lap of the office: back to the desk afterwards
+        bool rideHomeAgain;         // the lap is the way back in, after going home
         DateTime tourDay = DateTime.MinValue, tourForced = DateTime.MinValue;
         static readonly string[] TourLines = { "이랴~!", "비켜주세요~", "고야롱 출발~", "다녀갑니다~", "우와 빠르다!", "한 바퀴 더?" };
         Point ridePos;
@@ -4267,8 +4268,25 @@ namespace HaemaPlan
             rideTail += dt * 2.5;
             if (ridePhase == 0)
             {
-                // a test ride ("now"): back at the desk a minute later
-                if (rideBackAt != DateTime.MinValue && clock >= rideBackAt) { rideBackAt = DateTime.MinValue; rider.Gone = false; rider.Reset(); }
+                // a few minutes after going home they are back: the cat carries them in again, to the desk
+                if (rideBackAt != DateTime.MinValue && clock >= rideBackAt)
+                {
+                    rideBackAt = DateTime.MinValue;
+                    int home = rider.RoomNow;
+                    if (!Cat.Away && home >= 0 && home < Map.RealRooms)
+                    {
+                        Cat.Away = true;
+                        ridePos = new Point(Map.Outside.X - 60, Map.Outside.Y);
+                        ridePath = Map.WayOut(home, Map.Outside);
+                        ridePath.Reverse();
+                        ridePath.Add(rider.Desk(Map));
+                        rideTour = true; rideHomeAgain = true;
+                        ridePhase = 3; rideT = 0;
+                        rideSay = "다시 출근~!"; rideSayT = 2.6;
+                        return true;
+                    }
+                    rider.Gone = false; rider.Reset();
+                }
                 bool forced = rideForced != DateTime.MinValue;
                 bool due = RideMinute >= 0 && rideDay.Date != clock.Date && m >= RideMinute && m < RideMinute + 2;
                 // the lap of the office: once a day, when they sit at their desk (asked for: as soon as they do)
@@ -4278,18 +4296,17 @@ namespace HaemaPlan
                     int tm = TourMinute(clock);
                     tour = tourForced != DateTime.MinValue || (tourDay.Date != clock.Date && m >= tm && m < tm + 5);
                 }
-                // started after the ride: already gone; before it (a new day): here
+                // away only while the ride lasts: at any other time (also when the launcher starts later) at the desk
                 if (!forced && !due && !tour)
                 {
-                    bool after = RideMinute >= 0 && m >= RideMinute + 2;
-                    if (rideBackAt == DateTime.MinValue && rider.Gone != after) { rider.Gone = after; if (!after) rider.Reset(); }
+                    if (rideBackAt == DateTime.MinValue && rider.Gone) { rider.Gone = false; rider.Reset(); }
                     return false;
                 }
                 if (!forced && !tour && rider.Gone) return false;
                 rideTour = tour;
                 if (tour) { tourForced = DateTime.MinValue; tourDay = clock; }
                 rideForced = DateTime.MinValue;
-                if (forced) rideBackAt = clock.AddMinutes(2);
+                if (forced || due) rideBackAt = clock.AddMinutes(forced ? 2 : 3);
                 if (!tour) rideDay = clock;
                 Cat.Away = true;
                 int from = Cat.RoomAt();
@@ -4347,7 +4364,8 @@ namespace HaemaPlan
                 {
                     ridePhase = 4; rideT = 0;
                     rider.Gone = false; rider.Reset();
-                    rider.SayNow("고마워 " + (CatName.Length > 0 ? CatName : "야옹아") + "~", 2.6);
+                    rider.SayNow(rideHomeAgain ? "다녀왔습니다~" : "고마워 " + (CatName.Length > 0 ? CatName : "야옹아") + "~", 2.6);
+                    rideHomeAgain = false;
                     rideSay = "야옹~"; rideSayT = 1.6;
                     return true;
                 }
@@ -7749,11 +7767,24 @@ namespace HaemaPlan
                 log.AppendLine("     ride home: cat called at " + (int)startAt + " s, on its back " + (int)(onAt - startAt) + " s later, out of the door " + (int)(outAt - onAt) + " s after that");
                 if (startAt < 0 || onAt < 0 || outAt < 0) throw new Exception("no ride: " + startAt + " / " + onAt + " / " + outAt);
                 if (!rider.Gone || kitty.Away) throw new Exception("after the ride: gone " + rider.Gone + ", cat away " + kitty.Away);
+                // and a few minutes later the cat carries them back in, to the desk
+                double backAt = -1, deskAt = -1;
+                for (int i = 0; i < 6 * 60 * 20; i++)
+                {
+                    kitty.Step(0.05, null);
+                    lay.Tick(0.05, false, clock);
+                    double sec = i * 0.05;
+                    if (backAt < 0 && lay.RidePhase == 3) backAt = sec;
+                    if (backAt >= 0 && lay.RidePhase == 0) { deskAt = sec; break; }
+                    clock = clock.AddSeconds(0.05);
+                }
+                log.AppendLine("     back again: in on the cat " + (int)(backAt + outAt - startAt) + " s after leaving, at the desk " + (int)(deskAt - backAt) + " s later");
+                if (backAt < 0 || deskAt < 0 || rider.Gone || kitty.Away || (rider.Pos - rider.Desk(cat.Map)).Length > 3) throw new Exception("not back at the desk: " + backAt + " / " + deskAt + " / gone " + rider.Gone);
                 // a launcher started later that evening: already gone, and the next morning back
                 var late = new PeopleLayer { Active = true, CoffeeOn = false, TreeOn = false, Cat = kitty, RideName = "퇴근러", RideMinute = 18 * 60 };
                 late.SetPeople(folkR, 61); late.SetMap(cat.Map); late.SetLunch("", "");
                 late.Tick(0.05, false, new DateTime(2026, 12, 14, 19, 0, 0));
-                if (!late.Sims[1].Gone) throw new Exception("still at the desk in the evening");
+                if (late.Sims[1].Gone) throw new Exception("not to be seen in the evening");
                 late.Tick(0.05, false, new DateTime(2026, 12, 15, 9, 0, 0));
                 if (late.Sims[1].Gone) throw new Exception("not back the next morning");
                 // a picture, half way out
